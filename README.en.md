@@ -50,30 +50,29 @@ Use one parent directory per APS. Place all six bag directories directly inside 
 
 For example, `L_topfrontleft_001` and `static_front_top_left_0.3L_2.1d_1.5h` both identify the FLT left-offset placement.
 
-In a terminal that receives the vehicle's ROS 2 topics, replace `aps_001` with your machine ID and use the script below. Each call records three point-cloud topics, `/tf` and `/tf_static`.
+In a terminal that receives the vehicle's ROS 2 topics, use `-o` to select the output directory. Each call records three point-cloud topics, `/tf` and `/tf_static`.
 
 ```bash
 source /opt/ros/humble/setup.bash
-export APS_ID=aps_001
 cd ~/calibration_ws/tools/lidar_cube_viewer_V02
 chmod +x ./record_pose.sh
 ```
 
-`record_pose.sh` is in the repository root. Run one command for each placement, for example:
+`record_pose.sh` is in the repository root. To record the straight-ahead placement into a selected directory, run:
 
 ```bash
-./record_pose.sh Left F
+./record_pose.sh -o ~/data/aps_002 Left
 ```
 
-With `APS_ID=aps_001`, the script saves bags under `~/calibration_ws/data/aps_001/`. If `APS_ID` is unset, it uses the current directory. Set `LIDAR_RECORD_DIR` to override the output directory.
+If `F/L/R` is omitted, the script defaults to `F`. Append `L` or `R` after the side argument for the left- or right-offset placement. The output directory is created automatically. Without `-o`, the current directory is used.
 
 **Run one command after positioning the target.** Keep the APS and target still. The script records for **6 seconds** and stops automatically. Wait for the prompt before moving the target.
 
 | Placement | Front, left and top | Front, right and top |
 |---|---|---|
-| Straight ahead | `./record_pose.sh Left F` | `./record_pose.sh Right F` |
-| Offset left | `./record_pose.sh Left L` | `./record_pose.sh Right L` |
-| Offset right | `./record_pose.sh Left R` | `./record_pose.sh Right R` |
+| Straight ahead | `./record_pose.sh -o ~/data/aps_002 Left F` | `./record_pose.sh -o ~/data/aps_002 Right F` |
+| Offset left | `./record_pose.sh -o ~/data/aps_002 Left L` | `./record_pose.sh -o ~/data/aps_002 Right L` |
+| Offset right | `./record_pose.sh -o ~/data/aps_002 Left R` | `./record_pose.sh -o ~/data/aps_002 Right R` |
 
 Run `ros2 bag info front_left_top_F` for the first bag, then check the others. All three `sensor_msgs/msg/PointCloud2` topics and `/tf_static` should have nonzero message counts. Inspect `/tf` as well. The front cloud's `frame_id` should be `rslidar_airy_front`. The static transform chain must connect `sensor_kit_base_link` to every LiDAR. The world-frame preview also needs a transform that locates the front LiDAR in `map`.
 

@@ -2,14 +2,27 @@
 set -euo pipefail
 
 usage() {
-  echo "用法: $0 Left|Right F|L|R" >&2
-  echo "例如: $0 Left F" >&2
+  echo "用法: $0 [-o 输出目录] Left|Right [F|L|R]" >&2
+  echo "例如: $0 -o ~/data/aps_002 Left F" >&2
+  echo "省略 F/L/R 时默认使用 F。" >&2
   exit 2
 }
 
-[[ $# -eq 2 ]] || usage
+output_dir="$PWD"
+while getopts ":o:h" opt; do
+  case "$opt" in
+    o) output_dir="$OPTARG" ;;
+    h) usage ;;
+    :) echo "选项 -$OPTARG 需要一个输出目录。" >&2; usage ;;
+    \?) echo "未知选项: -$OPTARG" >&2; usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+[[ $# -ge 1 && $# -le 2 ]] || usage
 side_input="${1,,}"
-pose_input="${2^^}"
+pose_input="${2:-F}"
+pose_input="${pose_input^^}"
 case "$side_input" in
   left|right) ;;
   *) echo "side 必须是 Left 或 Right" >&2; exit 2 ;;
@@ -24,10 +37,6 @@ if ! command -v ros2 >/dev/null 2>&1; then
   exit 1
 fi
 
-output_dir="${LIDAR_RECORD_DIR:-$PWD}"
-if [[ -n "${APS_ID:-}" ]]; then
-  output_dir="$HOME/calibration_ws/data/$APS_ID"
-fi
 mkdir -p "$output_dir"
 cd "$output_dir"
 

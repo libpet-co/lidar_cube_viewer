@@ -50,30 +50,29 @@ source /opt/ros/humble/setup.bash
 
 例如 `L_topfrontleft_001` 和 `static_front_top_left_0.3L_2.1d_1.5h` 都属于 FLT 左偏。下面六条采集命令本身就是一套可用的目录命名示例。
 
-在能收到车辆 ROS 2 话题的终端运行以下准备命令。将 `aps_001` 改为本台机器编号。脚本每次录制三路点云、`/tf` 和 `/tf_static`，共五个话题。
+在能收到车辆 ROS 2 话题的终端运行以下准备命令。用 `-o` 指定输出目录。脚本每次录制三路点云、`/tf` 和 `/tf_static`，共五个话题。
 
 ```bash
 source /opt/ros/humble/setup.bash
-export APS_ID=aps_001
 cd ~/calibration_ws/tools/lidar_cube_viewer_V02
 chmod +x ./record_pose.sh
 ```
 
-`record_pose.sh` 位于本仓库根目录。每次运行一个摆位的命令，例如：
+`record_pose.sh` 位于本仓库根目录。指定输出目录并录制正前摆位的示例：
 
 ```bash
-./record_pose.sh Left F
+./record_pose.sh -o ~/data/aps_002 Left
 ```
 
-设置 `APS_ID=aps_001` 时，脚本会把包保存到 `~/calibration_ws/data/aps_001/`；未设置时保存到当前目录。也可以用 `LIDAR_RECORD_DIR` 指定其他输出目录。
+省略最后的 `F/L/R` 时默认使用 `F`。需要录制左偏或右偏时，在侧雷达参数后追加 `L` 或 `R`。输出目录会自动创建，未指定 `-o` 时使用当前目录。
 
 **每摆好一个位置，在 V02 工具目录中运行对应的一行。** 运行后保持 APS 和标定物静止。脚本从启动起计时 **6 秒**，随后自动停止录制并保存当前包。等终端提示符重新出现，再移动标定物。前左顶和前右顶的六个摆位均按此时长采集。
 
 | 摆位 | 前左顶 | 前右顶 |
 |---|---|---|
-| 正前 | `./record_pose.sh Left F` | `./record_pose.sh Right F` |
-| 左偏 | `./record_pose.sh Left L` | `./record_pose.sh Right L` |
-| 右偏 | `./record_pose.sh Left R` | `./record_pose.sh Right R` |
+| 正前 | `./record_pose.sh -o ~/data/aps_002 Left F` | `./record_pose.sh -o ~/data/aps_002 Right F` |
+| 左偏 | `./record_pose.sh -o ~/data/aps_002 Left L` | `./record_pose.sh -o ~/data/aps_002 Right L` |
+| 右偏 | `./record_pose.sh -o ~/data/aps_002 Left R` | `./record_pose.sh -o ~/data/aps_002 Right R` |
 
 用 `ros2 bag info front_left_top_F` 检查该包，确认三路 `sensor_msgs/msg/PointCloud2` 和 `/tf_static` 的消息数大于零，并检查 `/tf`。前点云的 `frame_id` 应为 `rslidar_airy_front`，静态变换链应能连接 `sensor_kit_base_link` 与各雷达。世界坐标预览需要能定位前雷达的 `map` 变换。
 
