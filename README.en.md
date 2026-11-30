@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | **English**
 
-Use V02 for routine APS calibration. Record six stationary ROS 2 bags on the same vehicle with the same sensor installation. Check the six target regions in one window and run calibration to obtain the front, left, right and top LiDAR mounts in `sensor_kit_base_link`. The front mount stays fixed. The left and right groups share one top LiDAR estimate. For per-bag tuning and algorithm development, see the [V01 developer edition](https://github.com/Libpet-Siyuan-Owen/lidar_cube_viewer/tree/V01master).
+Use V02 for routine APS calibration. Record six stationary ROS 2 bags on the same vehicle with the same sensor installation. Check the six target regions in one window and run calibration to obtain the front, left, right and top LiDAR mounts in `sensor_kit_base_link`. The front mount stays fixed. The left and right groups share one top LiDAR estimate. For per-bag tuning and algorithm development, see the [V01 developer edition](https://github.com/libpet-co/lidar_cube_viewer/tree/V01master).
 
 [Metrics](#reading-the-metrics) · [Single-LiDAR grades](#single-lidar-plane-grades) · [Pair grades](#plane-matching-grades) · [Export criteria](#initial-fit-joint-solve-and-export)
 
@@ -50,28 +50,30 @@ Use one parent directory per APS. Place all six bag directories directly inside 
 
 For example, `L_topfrontleft_001` and `static_front_top_left_0.3L_2.1d_1.5h` both identify the FLT left-offset placement.
 
-In a terminal that receives the vehicle's ROS 2 topics, replace `aps_001` with your machine ID and define the shell function below. Each call records three point-cloud topics, `/tf` and `/tf_static`.
+In a terminal that receives the vehicle's ROS 2 topics, replace `aps_001` with your machine ID and use the script below. Each call records three point-cloud topics, `/tf` and `/tf_static`.
 
 ```bash
 source /opt/ros/humble/setup.bash
-mkdir -p ~/calibration_ws/data/aps_001
-cd ~/calibration_ws/data/aps_001
-record_pose() {
-  local side="$1" pose="$2"
-  timeout --preserve-status --signal=INT 6s ros2 bag record -s sqlite3 -o "front_${side}_top_${pose}" \
-    /sensing/lidar/front/pointcloud_raw_ex \
-    "/sensing/lidar/${side}/pointcloud_raw_ex" \
-    /sensing/lidar/top/pointcloud_raw_ex /tf /tf_static
-}
+export APS_ID=aps_001
+cd ~/calibration_ws/tools/lidar_cube_viewer_V02
+chmod +x ./record_pose.sh
 ```
 
-**Run one command after positioning the target.** Keep the APS and target still. Recording stops automatically six seconds after the command starts. Wait for the prompt before moving the target.
+`record_pose.sh` is in the repository root. Run one command for each placement, for example:
+
+```bash
+./record_pose.sh Left F
+```
+
+With `APS_ID=aps_001`, the script saves bags under `~/calibration_ws/data/aps_001/`. If `APS_ID` is unset, it uses the current directory. Set `LIDAR_RECORD_DIR` to override the output directory.
+
+**Run one command after positioning the target.** Keep the APS and target still. The script records for **6 seconds** and stops automatically. Wait for the prompt before moving the target.
 
 | Placement | Front, left and top | Front, right and top |
 |---|---|---|
-| Straight ahead | `record_pose left F` | `record_pose right F` |
-| Offset left | `record_pose left L` | `record_pose right L` |
-| Offset right | `record_pose left R` | `record_pose right R` |
+| Straight ahead | `./record_pose.sh Left F` | `./record_pose.sh Right F` |
+| Offset left | `./record_pose.sh Left L` | `./record_pose.sh Right L` |
+| Offset right | `./record_pose.sh Left R` | `./record_pose.sh Right R` |
 
 Run `ros2 bag info front_left_top_F` for the first bag, then check the others. All three `sensor_msgs/msg/PointCloud2` topics and `/tf_static` should have nonzero message counts. Inspect `/tf` as well. The front cloud's `frame_id` should be `rslidar_airy_front`. The static transform chain must connect `sensor_kit_base_link` to every LiDAR. The world-frame preview also needs a transform that locates the front LiDAR in `map`.
 
@@ -85,7 +87,7 @@ Run `ros2 bag info front_left_top_F` for the first bag, then check the others. A
 
    ![Adjusting and confirming the green ROI in XY and XZ](docs/screenshots/02-adjust-roi.png)
 
-3. If needed, expand **平面拟合和滤波参数（六包共用）** (Plane fitting and filter settings, shared by all six bags). First check that the ROI excludes the ground, stand and walls. The defaults fit three faces with a 0.02 m inlier distance, at least 20 inliers, 100 iterations, an 80° minimum angle and a 0–2 m span range. The filter defaults to a 0.02 m voxel and requires at least five points within a 0.06 m radius, including the point itself.
+3. If needed, expand **平面拟合和滤波参数（六包共用）** (Plane fitting and filter settings, shared by all six bags). First check that the ROI excludes the ground, stand and walls. The defaults fit three faces with a 0.02 m inlier distance, at least 20 inliers, 100 iterations, an 80° minimum angle and a 0–2 m span range. The filter defaults to a 0.02 m voxel, a 0.06 m neighborhood radius and at least 5 neighboring points.
 4. Click **确认全部并开始标定** (Confirm all and start calibration). The viewer uses each bag's `/tf_static` to accumulate and filter points and extract planes. It holds the front mount fixed and fits the other three mounts using point-to-plane residuals from all six placements. It then reopens the original bags with the candidate extrinsics and repeats accumulation, filtering, fitting and grading. **初始** (Initial) and **复验** (Recheck) identify these two measurements.
 
    ![Shared fitting parameters and start button](docs/screenshots/03-fit.png)

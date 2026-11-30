@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-面向现场标定人员，用于完成 APS 四雷达日常标定。需要逐包调参或排查标定算法时，请使用 [V01 开发版](https://github.com/Libpet-Siyuan-Owen/lidar_cube_viewer/tree/V01master)。
+面向现场标定人员，用于完成 APS 四雷达日常标定。需要逐包调参或排查标定算法时，请使用 [V01 开发版](https://github.com/libpet-co/lidar_cube_viewer/tree/V01master)。
 
 一台 APS 采六个静态包，操作员在一个窗口核对六个靶框，点击一次即可求出前、左、右、顶四台雷达相对 `sensor_kit_base_link` 的安装外参。需要同一台车、同一次安装。软件固定前雷达，左、右两组共用同一个顶部雷达解。
 
@@ -50,28 +50,30 @@ source /opt/ros/humble/setup.bash
 
 例如 `L_topfrontleft_001` 和 `static_front_top_left_0.3L_2.1d_1.5h` 都属于 FLT 左偏。下面六条采集命令本身就是一套可用的目录命名示例。
 
-在能收到车辆 ROS 2 话题的终端运行以下准备命令。将 `aps_001` 改为本台机器编号。函数每次录制三路点云、`/tf` 和 `/tf_static`，共五个话题。
+在能收到车辆 ROS 2 话题的终端运行以下准备命令。将 `aps_001` 改为本台机器编号。脚本每次录制三路点云、`/tf` 和 `/tf_static`，共五个话题。
 
 ```bash
 source /opt/ros/humble/setup.bash
-mkdir -p ~/calibration_ws/data/aps_001
-cd ~/calibration_ws/data/aps_001
-record_pose() {
-  local side="$1" pose="$2"
-  timeout --preserve-status --signal=INT 6s ros2 bag record -s sqlite3 -o "front_${side}_top_${pose}" \
-    /sensing/lidar/front/pointcloud_raw_ex \
-    "/sensing/lidar/${side}/pointcloud_raw_ex" \
-    /sensing/lidar/top/pointcloud_raw_ex /tf /tf_static
-}
+export APS_ID=aps_001
+cd ~/calibration_ws/tools/lidar_cube_viewer_V02
+chmod +x ./record_pose.sh
 ```
 
-**每摆好一个位置，单独运行对应的一行。** 运行后保持 APS 和标定物静止。命令从启动起计时 **6 秒**，随后自动停止录制并保存当前包。等终端提示符重新出现，再移动标定物。前左顶和前右顶的六个摆位均按此时长采集。
+`record_pose.sh` 位于本仓库根目录。每次运行一个摆位的命令，例如：
+
+```bash
+./record_pose.sh Left F
+```
+
+设置 `APS_ID=aps_001` 时，脚本会把包保存到 `~/calibration_ws/data/aps_001/`；未设置时保存到当前目录。也可以用 `LIDAR_RECORD_DIR` 指定其他输出目录。
+
+**每摆好一个位置，在 V02 工具目录中运行对应的一行。** 运行后保持 APS 和标定物静止。脚本从启动起计时 **6 秒**，随后自动停止录制并保存当前包。等终端提示符重新出现，再移动标定物。前左顶和前右顶的六个摆位均按此时长采集。
 
 | 摆位 | 前左顶 | 前右顶 |
 |---|---|---|
-| 正前 | `record_pose left F` | `record_pose right F` |
-| 左偏 | `record_pose left L` | `record_pose right L` |
-| 右偏 | `record_pose left R` | `record_pose right R` |
+| 正前 | `./record_pose.sh Left F` | `./record_pose.sh Right F` |
+| 左偏 | `./record_pose.sh Left L` | `./record_pose.sh Right L` |
+| 右偏 | `./record_pose.sh Left R` | `./record_pose.sh Right R` |
 
 用 `ros2 bag info front_left_top_F` 检查该包，确认三路 `sensor_msgs/msg/PointCloud2` 和 `/tf_static` 的消息数大于零，并检查 `/tf`。前点云的 `frame_id` 应为 `rslidar_airy_front`，静态变换链应能连接 `sensor_kit_base_link` 与各雷达。世界坐标预览需要能定位前雷达的 `map` 变换。
 
@@ -85,7 +87,7 @@ record_pose() {
 
    ![在 XY 和 XZ 投影中核对绿色 ROI，调整后点击确认此 ROI](docs/screenshots/02-adjust-roi.png)
 
-3. 需要调整时展开 **平面拟合参数（六包共用）**。默认内点距离 0.02 m，最少 20 个内点，3 个面，100 次迭代，最小面间夹角 80°，跨度范围 0–2 m。首先检查 ROI，确认排除了地面、支架和墙面，再调整这些参数。
+3. 需要调整时展开 **平面拟合和滤波参数（六包共用）**。默认内点距离 0.02 m，最少 20 个内点，3 个面，100 次迭代，最小面间夹角 80°，跨度范围 0–2 m。滤波默认降采样体素 0.02 m、邻域半径 0.06 m、邻域最少点数 5。首先检查 ROI，确认排除了地面、支架和墙面，再调整这些参数。
 4. 点击 **确认全部并开始标定**。程序先用每包的 `/tf_static` 累计、滤波和提取三个面，再固定前雷达，以六个摆位的点面残差联合求解其余三台雷达。最后用同一套候选外参重新读取六个原始包，累计、滤波、提面并评分。下方的「初始」和「复验」分别对应这两次测量。
 
    ![展开六包共用参数，核对后点击确认全部并开始标定](docs/screenshots/03-fit.png)
