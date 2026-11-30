@@ -13,7 +13,7 @@ Use Ubuntu 22.04, ROS 2 Humble, system Python 3 and a graphical desktop. WSLg al
 ```bash
 sudo apt update
 sudo apt install git python3-numpy python3-scipy python3-yaml python3-tk python3-matplotlib fonts-noto-cjk ros-humble-rclpy ros-humble-sensor-msgs ros-humble-tf2-msgs ros-humble-ros2bag ros-humble-rosbag2-storage-default-plugins
-git clone --branch V02master https://github.com/Libpet-Siyuan-Owen/lidar_cube_viewer.git
+git clone --branch V02master https://github.com/libpet-co/lidar_cube_viewer.git
 cd lidar_cube_viewer
 source /opt/ros/humble/setup.bash
 /usr/bin/python3 lidar_cube_viewer.py
