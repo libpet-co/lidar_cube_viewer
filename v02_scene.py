@@ -1,18 +1,53 @@
 """Portable per-report ROI clouds and their measured plane footprints."""
 import hashlib
 import json
+import shutil
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
 from scipy.spatial.transform import Rotation
 from lidar_cube_core import (AccumulationRequest, Bag, Transform, PointCloud2, deserialize_message, accumulate,
-                             sensor_mounts, static_edges)
+                             load_calibration, sensor_mounts, static_edges)
 from v02_parameters import PARAMS
-from lidar_cube_joint import evaluate_request
+from lidar_cube_joint import aggregate, evaluate_request
 from v02_parameters import ViewerSettings
+from v04_front_metrics import summarize
+
+
+EXTERNAL_EVALUATION_VERSION = 'V05_EXTERNAL_EVAL_V2'
+
+
+def _json_default(value):
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError(f'Object of type {type(value).__name__} is not JSON serializable')
+
+
+def _write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile('w', dir=path.parent, encoding='utf-8', delete=False) as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False, default=_json_default)
+        temporary = Path(stream.name)
+    temporary.replace(path)
+
+
+def _unpack_edges(rows):
+    return {(parent, child): Transform(Rotation.from_quat(quaternion), np.asarray(translation, dtype=float))
+            for parent, child, translation, quaternion in rows}
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def hull(plane):
@@ -142,6 +177,143 @@ class SceneReport:
             json.dump(info, stream)
         Path(stream.name).replace(path)
         return info
+
+    def external_evaluations(self):
+        """Return saved external evaluations, newest first."""
+        root = self.path / 'external_evaluations'
+        if not root.is_dir():
+            return []
+        entries = []
+        for path in sorted(root.glob('*/evaluation.json'), reverse=True):
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+                if data.get('version') != EXTERNAL_EVALUATION_VERSION:
+                    continue
+                yaml_name = data.get('evaluation_yaml', 'extrinsics.yaml')
+                yaml_path = path.parent / yaml_name
+                if not yaml_path.is_file():
+                    continue
+                data['_directory'] = str(path.parent)
+                data['_yaml_path'] = str(yaml_path)
+                data['_label'] = data.get('source', {}).get('file_name') or yaml_path.name
+                entries.append(data)
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                continue
+        return entries
+
+    def _external_cache_key(self, source, digest, stat):
+        cases = []
+        for slot, (name, bounds, sides) in self.cases.items():
+            cases.append(dict(slot=slot, bag=name, bounds=np.asarray(bounds).tolist(), sides=list(sides)))
+        identity = dict(version=EXTERNAL_EVALUATION_VERSION,
+                        report=str(self.path),
+                        source=str(Path(source).resolve()),
+                        sha256=digest,
+                        size=stat.st_size,
+                        mtime_ns=stat.st_mtime_ns,
+                        params=self.data.get('params', {}),
+                        cases=cases)
+        return hashlib.sha256(json.dumps(identity, sort_keys=True, default=_json_default).encode()).hexdigest()
+
+    @staticmethod
+    def _mount_changes(edges, frames, bounds, sides, extrinsics):
+        baseline_request = AccumulationRequest('', '', np.asarray(bounds, dtype=float).copy(),
+                                               calibration_sides=sides)
+        external_request = AccumulationRequest('', '', np.asarray(bounds, dtype=float).copy(),
+                                               extrinsics_source='yaml', extrinsics=str(extrinsics),
+                                               calibration_sides=sides)
+        baseline = sensor_mounts(edges, frames, baseline_request)
+        updated = sensor_mounts(edges, frames, external_request)
+        changes = {}
+        for side in sides:
+            delta = 100 * (updated[side].translation - baseline[side].translation)
+            angle = float(np.rad2deg((baseline[side].rotation.inv() * updated[side].rotation).magnitude()))
+            changes[side] = [delta.tolist(), angle]
+        return changes
+
+    def evaluate_external(self, source, progress=None, cancelled=None):
+        """Replay all six bags with a user-supplied YAML and persist its metrics."""
+        from v02_batch import SLOTS
+
+        source = Path(source).expanduser().resolve()
+        if not source.is_file():
+            raise FileNotFoundError(f'外参 YAML 不存在：{source}')
+        digest = _sha256(source)
+        stat = source.stat()
+        cache_key = self._external_cache_key(source, digest, stat)
+        for entry in self.external_evaluations():
+            if entry.get('cache_key') == cache_key:
+                return entry
+
+        cancelled = cancelled or (lambda: False)
+        progress = progress or (lambda _: None)
+        root = self.path / 'external_evaluations'
+        root.mkdir(parents=True, exist_ok=True)
+        reuse_joint_rows = None
+        final_path = getattr(self, 'final', None)
+        if final_path is not None and final_path.is_file() and _sha256(final_path) == digest:
+            load_calibration(source)
+            reuse_joint_rows = {
+                row['slot']: json.loads(json.dumps(row))
+                for row in self.data['validation']
+            }
+        rows = []
+        mount_changes = {}
+        for slot in SLOTS:
+            if cancelled():
+                raise InterruptedError('外部外参评价已取消')
+            name, bounds, sides = self.cases[slot]
+            bag_path = self.path.parent / name
+            if not bag_path.is_dir():
+                raise FileNotFoundError(f'{slot} 原始包不存在：{bag_path}')
+            progress(f'{slot} · 外部外参评价')
+            if reuse_joint_rows is not None:
+                row = reuse_joint_rows[slot]
+                row['input_extrinsics'] = source.name
+                rows.append(row)
+            else:
+                request = AccumulationRequest(str(bag_path), '', np.asarray(bounds, dtype=float).copy(),
+                                              extrinsics_source='yaml', extrinsics=str(source),
+                                              calibration_sides=sides)
+                settings = ViewerSettings(request, **{**PARAMS, **self.data['params']})
+                settings.validate()
+                clouds, _, sensors, pairs = evaluate_request(request, settings, progress, cancelled)
+                rows.append(dict(slot=slot, sensors=sensors, pairs=pairs, frames=clouds.stats,
+                                 summary=aggregate(pairs.values(), 3)))
+            info = self._source_info(slot, bag_path, sides)
+            mount_changes[slot] = self._mount_changes(
+                _unpack_edges(info['edges']), info['frames'], bounds, sides, source)
+
+        summary = summarize(rows, self.data['initial'])
+        created = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        target = root / f'{created}_{digest[:8]}'
+        with TemporaryDirectory(dir=root, prefix='.external_') as temporary:
+            stage = Path(temporary)
+            shutil.copyfile(source, stage / 'extrinsics.yaml')
+            for row in rows:
+                _write_json(stage / f"slot_{row['slot']}.json", row)
+            result = dict(
+                version=EXTERNAL_EVALUATION_VERSION,
+                cache_key=cache_key,
+                created_at=datetime.now().isoformat(timespec='seconds'),
+                report_path=str(self.path),
+                evaluation_yaml='extrinsics.yaml',
+                source=dict(path=str(source), file_name=source.name, sha256=digest,
+                            size=stat.st_size, mtime_ns=stat.st_mtime_ns),
+                params=self.data.get('params', {}),
+                cases=[dict(slot=slot, bag=name, bounds=np.asarray(bounds).tolist(), sides=list(sides))
+                       for slot, (name, bounds, sides) in self.cases.items()],
+                rows=rows,
+                summary=summary,
+                mount_changes=mount_changes,
+                error=None,
+            )
+            _write_json(stage / 'evaluation.json', result)
+            stage.replace(target)
+        result['_directory'] = str(target)
+        result['_yaml_path'] = str(target / 'extrinsics.yaml')
+        result['_label'] = source.name
+        return result
 
     def load(self, slot, source, cancelled):
         name, bounds, sides = self.cases[slot]

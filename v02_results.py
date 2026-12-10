@@ -36,6 +36,8 @@ class RunTables(ttk.Notebook):
         self.pages = []
         self.charts = {}
         self.comparison_rows = []
+        self.stage_labels = {'初始': '修正前 · /tf_static', '复验': '修正后 · 联合外参'}
+        self.external_label = None
         self.planes = self.table('平面拟合', (
             '摆位', '雷达', '阶段', '滤波前三面内点数', '滤波后三面内点数', '拟合面数', '正交前直角差 °', '最大 RMS mm', '评级'))
         self.pairs = self.table('面面匹配', ('摆位', '配对', '阶段', '交点距离 cm', '平均法向夹角 °', '评级'))
@@ -53,7 +55,7 @@ class RunTables(ttk.Notebook):
         elif title == '面面匹配':
             ttk.Label(body, text='双击新报告的复验行可查看求解权重下的点面误差与派生角点。').pack(side='bottom',anchor='w')
         elif title == '修正前后指标对比':
-            ttk.Label(body, text='同组摆位均值：修正前（/tf_static） → 修正后（新外参）').pack(side='bottom',anchor='w')
+            ttk.Label(body, text='同组摆位均值：/tf_static → 联合外参 → 外部 YAML（已评价时显示）').pack(side='bottom',anchor='w')
         self.pages.append((tab, body))
         view = ttk.Treeview(body, columns=columns, show='headings', height=6)
         for col in columns:
@@ -81,15 +83,24 @@ class RunTables(ttk.Notebook):
                 self.charts[page] = MetricChart(tab)
             chart = self.charts[page]
             chart.pack(fill='both', expand=True)
-            chart.display(page, self.comparison_rows if page==2 else chart_rows(self.records, page, slot))
+            chart.display(page, self.comparison_rows if page==2 else chart_rows(
+                self.records, page, slot, self.chart_stages()), self.chart_legends())
         else:
             if page in self.charts:
                 self.charts[page].pack_forget()
             body.pack(fill='both', expand=True)
 
+    def chart_stages(self):
+        return [stage for stage in ('初始', '复验', '外部')
+                if any(key[1] == stage for key in self.records)]
+
+    def chart_legends(self):
+        return [self.stage_labels[stage] for stage in self.chart_stages()]
+
     def bag(self, slot, stage, stats, pairs):
         if stage=='初始':
             stats,pairs=initial_selection_rows(stats,pairs)
+        stage_text = self.stage_labels.get(stage, stage)
         for side, sensor in stats.items():
             fit = sensor['summary']
             faces = sensor.get('faces', [])
@@ -109,7 +120,7 @@ class RunTables(ttk.Notebook):
             if dev is None:
                 dev = fit['max_right_angle_deviation_deg']
             item = self.planes.insert('', 'end', tags=(fit['quality'],), values=(
-                slot, RADAR_NAMES[side], stage, plane_counts(counts, 'raw_inlier_count'), plane_counts(counts, 'inlier_count'),
+                slot, RADAR_NAMES[side], stage_text, plane_counts(counts, 'raw_inlier_count'), plane_counts(counts, 'inlier_count'),
                 fit['plane_count'], number(dev),
                 number(fit['max_plane_rms_m'], 1000), rating))
             if any(f.get('valid') is False for f in counts):
@@ -154,7 +165,7 @@ class RunTables(ttk.Notebook):
                     detail = with_action(detail, '\n'.join(actions))
                     self.add_issue(detail)
             item = self.pairs.insert('', 'end', tags=(tag,), values=(
-                slot, name, stage, number(match.get('corner_distance_m'), 100),
+                slot, name, stage_text, number(match.get('corner_distance_m'), 100),
                 number(match.get('normal_error_deg') if match.get('matched_planes')==3 else None), rating))
             if quality == 'FAIL':
                 self.row_reasons[self.pairs, item] = detail
@@ -165,28 +176,57 @@ class RunTables(ttk.Notebook):
                 self.row_reasons[self.pairs,item] = label+'\n'+describe_weighted_replay(match['solve_weighted'])
 
         self.records[slot, stage] = stats, pairs
-        if stage=='复验' and all((s,stage) in self.records for s in SLOTS):
-            def rows(name):
-                return [dict(slot=s,pairs=self.records[s,name][1]) for s in SLOTS if (s,name) in self.records]
-            summary=summarize(rows('复验'),rows('初始'))
-            self.coverage.delete(*self.coverage.get_children())
-            self.comparison_rows = []
-            for side,g in [*summary['by_sensor'].items(),('total',summary['total'])]:
-                label = RADAR_NAMES.get(side,'合计')
-                coverage = f"{g['measured']}/{g['possible']}"
-                note = f"同组 {g['paired']} 对" if g['measured'] else '角点未验证'
-                hint = f"实测 {coverage}，{note}"
-                before = (g['initial_corner_cm'], g['initial_normal_deg'], hint)
-                after = (g['paired_corner_cm'], g['paired_normal_deg'], hint)
-                self.comparison_rows.append((label,(before,after)))
-                self.coverage.insert('', 'end',values=(label,coverage,
-                    f"{number(before[0])} → {number(after[0])}",
-                    f"{number(before[1])} → {number(after[1])}",note))
+        self.refresh_comparison()
         if self.master.displayed is self:
             self.master.update_issues()
 
         if self.master.displayed is self and self.master.mode.get() == '柱状图':
             self.master.refresh_view()
+
+    def refresh_comparison(self):
+        if not all((slot, stage) in self.records for slot in SLOTS for stage in ('初始', '复验')):
+            return
+
+        def rows(stage):
+            return [dict(slot=slot, pairs=self.records[slot, stage][1]) for slot in SLOTS]
+
+        initial_rows = rows('初始')
+        summaries = {
+            '初始': summarize(initial_rows),
+            '复验': summarize(rows('复验'), initial_rows),
+        }
+        if all((slot, '外部') in self.records for slot in SLOTS):
+            summaries['外部'] = summarize(rows('外部'), initial_rows)
+
+        self.coverage.delete(*self.coverage.get_children())
+        self.comparison_rows = []
+        source_names = [('初始', '修正前'), ('复验', '联合外参')]
+        if '外部' in summaries:
+            source_names.append(('外部', self.external_label or '外部 YAML'))
+        for side, _ in [*summaries['初始']['by_sensor'].items(), ('total', summaries['初始']['total'])]:
+            label = RADAR_NAMES.get(side, '合计')
+            readings = []
+            coverage_parts = []
+            notes = []
+            corner_values = []
+            normal_values = []
+            for stage, source_name in source_names:
+                group = summaries[stage]['total'] if side == 'total' else summaries[stage]['by_sensor'][side]
+                if stage == '初始':
+                    corner = group['corner_cm']
+                    normal = group['normal_deg']
+                else:
+                    corner = group['paired_corner_cm']
+                    normal = group['paired_normal_deg']
+                hint = f"{source_name}：实测 {group['measured']}/{group['possible']}，同组 {group['paired']} 对"
+                readings.append((corner, normal, hint))
+                coverage_parts.append(f"{source_name} {group['measured']}/{group['possible']}")
+                notes.append(f"{source_name} {group['measured']}/{group['possible']}")
+                corner_values.append(number(corner))
+                normal_values.append(number(normal))
+            self.comparison_rows.append((label, readings))
+            self.coverage.insert('', 'end', values=(label, ' · '.join(coverage_parts),
+                ' → '.join(corner_values), ' → '.join(normal_values), '；'.join(notes)))
 
     def open_row_reason(self, view, event):
         reason = self.row_reasons.get((view, view.identify_row(event.y)))
@@ -222,10 +262,43 @@ class RunTables(ttk.Notebook):
             self.insert_issue(message)
         self.detail_text.configure(state='disabled')
 
-    def mount(self, side, delta, rotation):
-        name = '前 · 锁定' if side == 'front' else RADAR_NAMES[side]
+    def mount(self, side, delta, rotation, label=None):
+        name = f'{label} · {RADAR_NAMES[side]}' if label else ('前 · 锁定' if side == 'front' else RADAR_NAMES[side])
         length = sum(x * x for x in delta) ** .5
         self.mounts.insert('', 'end', values=(name, *(number(x) for x in delta), number(length), number(rotation)))
+
+    def set_external(self, label, rows, mount_changes):
+        old_label = self.stage_labels.get('外部')
+        if old_label:
+            for view in (self.planes, self.pairs):
+                for item in list(view.get_children()):
+                    if view.set(item, '阶段') == old_label:
+                        view.delete(item)
+            for item in list(self.mounts.get_children()):
+                if self.mounts.set(item, '雷达').startswith('外部 ·'):
+                    self.mounts.delete(item)
+        self.external_label = label
+        self.stage_labels['外部'] = f'外部 · {label}'
+        for row in rows:
+            self.bag(row['slot'], '外部', row['sensors'], row['pairs'])
+        if mount_changes:
+            first = mount_changes.get(SLOTS[0], {})
+            for side, (delta, rotation) in first.items():
+                self.mount(side, delta, rotation, label=f'外部 · {label}')
+
+    def clear_external(self):
+        for view in (self.planes, self.pairs):
+            for item in list(view.get_children()):
+                if view.set(item, '阶段') == self.stage_labels.get('外部'):
+                    view.delete(item)
+        for item in list(self.mounts.get_children()):
+            if self.mounts.set(item, '雷达').startswith('外部 ·'):
+                self.mounts.delete(item)
+        self.external_label = None
+        self.stage_labels.pop('外部', None)
+        for slot in SLOTS:
+            self.records.pop((slot, '外部'), None)
+        self.refresh_comparison()
 
 
 class Results(ttk.Frame):
@@ -260,6 +333,16 @@ class Results(ttk.Frame):
     def update_issues(self):
         count = len(self.displayed.issues)
         self.issues_button.configure(text=f'失败原因与建议（{count}）', state='normal' if count else 'disabled')
+
+    def add_external_evaluation(self, label, rows, mount_changes):
+        self.current.set_external(label, rows, mount_changes)
+        self.update_issues()
+        self.refresh_view()
+
+    def clear_external_evaluation(self):
+        self.current.clear_external()
+        self.update_issues()
+        self.refresh_view()
 
     def make_run(self):
         run = RunTables(self)

@@ -876,3 +876,12 @@ RANSAC 和覆盖：
   - 本批复验通过：**`18/18`**；相对 `/tf_static` 本批角点改善：**`18/18`**；
   - 双向跨采集角点改善：**`9/9`**；新外参双向跨批复验通过：**`18/18`**（旧版 `15/16`）；
   - 综合评级（严格三项精度 + 全雷达角点覆盖口径）：理想 **`1`** 台（`APS015`：`1.39 cm` / `1.78 cm` / `0.89°`）、放宽 **`2`** 台（`APS003`、`APS016`）、角点覆盖不足 `2` 台（`APS020` 三项数值均达放宽档、`APS022`）、超目标 `4` 台（`APS012`、`APS016a`、`APS017`、`APS023`）。
+
+### 2026-12-10 17:44 外部 YAML 外参评价与三方对比功能完成
+
+- **改动文件与开关**：`v02_scene.py`、`v02_scene_panel.py`、`v02_results.py`、`v02_charts.py`、`v02_ui.py`，新增 `test_external_evaluation.py`；外部评价版本为 `V05_EXTERNAL_EVAL_V2`。
+- **功能**：支持从结果查看器选择单个外部 YAML，后台回放六个原始 bag，计算平面拟合、面面匹配、角点距离、法向量差和相对 `/tf_static` 的安装修正；结果进入三组表格/柱状图，并保存到结果目录 `external_evaluations/<timestamp>_<sha256前8位>/`，含 `evaluation.json`、外参副本和六个 `slot_*.json`。
+- **缓存与兼容**：缓存键包含报告路径、外参路径、SHA-256、文件时间、参数和六个摆位；外部 YAML 与当前 `suggested_extrinsics.yaml` 内容一致时复用原报告自适应复验记录，保证联合结果可重复；任意其他 YAML 走完整固定外参回放。
+- **单元测试**：3 个测试全部通过；`python3 -m py_compile v02_scene.py v02_scene_panel.py v02_results.py v02_charts.py v02_ui.py test_external_evaluation.py` 通过；Tk 结果模型三来源手工冒烟通过。
+- **真实数据验证**：报告 `/home/libpeet/calibration_ws/data/aps012/FLRT_V05_result_report_20261207_102913_208724` 使用同内容联合 YAML 评价成功，输出 `/home/libpeet/calibration_ws/data/aps012/FLRT_V05_result_report_20261207_102913_208724/external_evaluations/20261210_172704_174344_ee678d39`；总角点 **`2.724484583670166 cm`**，法向差 **`4.054900920650274°`**，有效角点 **`12/12`**，与原联合复验记录一致。
+- **结论与待办**：核心代码、缓存报告、结果表和三组图表已经完成；待在目标桌面环境手工点击确认外部 YAML 下拉、评价、取消和报告重开流程。

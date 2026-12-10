@@ -76,7 +76,7 @@ class BatchViewer:
         self.mod4_desawtooth = tk.BooleanVar(value=os.environ.get('V05_MOD4_DESAWTOOTH', '1') != '0')
         self.mod4_check = ttk.Checkbutton(
             bottom,
-            text='4 通道锯齿地面补偿（默认开启）',
+            text='4 通道锯齿地面补偿',
             variable=self.mod4_desawtooth,
         )
         self.mod4_check.pack(side='left', padx=(14, 4))
@@ -226,6 +226,12 @@ class BatchViewer:
                     self.results.current.add_issue(value)
                     self.results.update_issues()
                 elif key=='scene':self.inspector.receive(*value)
+                elif key=='external_progress':
+                    inspector, token, message = value
+                    inspector.receive_external_progress(token, message)
+                elif key=='external_done':
+                    inspector, token, result, error = value
+                    inspector.receive_external_result(token, result, error)
                 elif key=='mount':self.results.current.mount(*value)
                 elif key=='preview':
                     k,p,msg=value; self.notes[k]=msg

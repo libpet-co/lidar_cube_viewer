@@ -9,7 +9,7 @@ from v02_batch import RADAR_NAMES, sides_for
 
 STAGES = ('初始', '复验')
 LEGEND = ('修正前 · /tf_static', '修正后 · 联合外参')
-COLORS = ('#919ca8', '#286db1')
+COLORS = ('#919ca8', '#286db1', '#2f8f83')
 TITLES = (('正交前直角偏差（°）', '最大单面拟合 RMS（mm）'),
           ('角点距离（cm）', '对应面平均法向夹角（°）'),
           ('平均角点距离（cm）', '平均法向夹角（°）'))
@@ -44,15 +44,15 @@ def match_detail(key, match, stage=None):
     return '\n'.join(details)
 
 
-def chart_rows(records, page, slot):
-    """Return a label and two stage readings (left value, right value, tooltip) per group."""
+def chart_rows(records, page, slot, stages=STAGES):
+    """Return a label and one reading per requested source for each group."""
     sides = sides_for(slot)
     keys = sides if page == 0 else ['front-'+s for s in sides if s!='front']
     rows = []
     for key in keys:
         label = '–'.join(RADAR_NAMES[s] for s in key.split('-'))
         readings = []
-        for stage in STAGES:
+        for stage in stages:
             record = records.get((slot, stage))
             if record is None:
                 readings.append(None)
@@ -84,6 +84,7 @@ class MetricChart(tk.Canvas):
         super().__init__(parent, width=1, height=188, background='white', highlightthickness=0)
         self.rows = []
         self.page = 0
+        self.legend = LEGEND
         self.hits = {}
         self.tip = None
         self.active_item = None
@@ -92,8 +93,9 @@ class MetricChart(tk.Canvas):
         for event in ('<Leave>', '<Unmap>'):
             self.bind(event, lambda _: self.hide_tip())
 
-    def display(self, page, rows):
+    def display(self, page, rows, legend=None):
         self.page, self.rows = page, rows
+        self.legend = tuple(legend or LEGEND)
         self.draw()
 
     def draw(self):
@@ -109,7 +111,7 @@ class MetricChart(tk.Canvas):
             self.draw_metric(metric, x + 37, x + width/2 - 10, 43, height - 23)
         # Use space beside the right-hand title for the shared legend.
         cursor = width - 10
-        for text, color in reversed(list(zip(LEGEND, COLORS))):
+        for text, color in reversed(list(zip(self.legend, COLORS))):
             item = self.create_text(cursor, 13, text=text, anchor='e', font='TkSmallCaptionFont')
             x = self.bbox(item)[0] - 4
             self.create_rectangle(x-9, 9, x, 17, fill=color, outline='')
@@ -125,22 +127,26 @@ class MetricChart(tk.Canvas):
             self.create_line(left, y, right, y, fill='#c7d0d9' if fraction == 0 else '#e6ebef')
             self.create_text(left-4, y, text=f'{maximum*fraction:g}', anchor='e', font='TkSmallCaptionFont')
         stride = (right-left)/len(self.rows)
-        half = min(25, stride*.225)
+        count = max(len(self.legend), 1)
+        bar_width = min(25, stride / (count + 1) * .72)
+        gap = bar_width * 1.25
         for i, (label, readings) in enumerate(self.rows):
             center = left + (i+.5)*stride
             self.create_text(center, bottom+9, text=label, font='TkSmallCaptionFont')
             for stage, reading in enumerate(readings):
-                cx = center + (2*stage-1)*half
+                cx = center + (stage - (len(readings)-1)/2) * gap
                 value = reading[metric] if reading else None
-                hint = f'{label}　{LEGEND[stage]}\n'
+                legend = self.legend[stage] if stage < len(self.legend) else f'来源 {stage + 1}'
+                color = COLORS[stage % len(COLORS)]
+                hint = f'{label}　{legend}\n'
                 if value is None or not isfinite(value):
                     text = '待计算' if reading is None else '无有效值'
                     # Split the two labels vertically when both stages have no bar.
-                    item = self.create_text(cx, bottom-9-stage*16, text=text, font='TkSmallCaptionFont', fill=COLORS[stage])
+                    item = self.create_text(cx, bottom-9-stage*16, text=text, font='TkSmallCaptionFont', fill=color)
                     self.hits[item] = hint + text + ('\n'+reading[2] if reading else '')
                     continue
                 y = bottom - value/maximum*(bottom-top)
-                bar = self.create_rectangle(cx-half*.81, y, cx+half*.81, bottom, fill=COLORS[stage], outline='')
+                bar = self.create_rectangle(cx-bar_width*.81, y, cx+bar_width*.81, bottom, fill=color, outline='')
                 item = self.create_text(cx, y-9, text=f'{value:.2f}', font='TkSmallCaptionFont', fill='#293e51')
                 self.hits[bar] = self.hits[item] = hint + f'{TITLES[self.page][metric]}　{value:.2f}\n' + reading[2]
 

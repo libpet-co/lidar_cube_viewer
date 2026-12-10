@@ -21,8 +21,13 @@ class ScenePanel(ttk.Frame):
         super().__init__(parent)
         self.events = events
         self.cancel = Event()
+        self.external_cancel = Event()
+        self.external_busy = False
         self.report = self.scene = self.slot = self.results = None
         self.custom = None
+        self.selected_external = None
+        self.external_entries = []
+        self.source_entries = []
         self.source = 'joint'
         bar = ttk.Frame(self, padding=4)
         bar.pack(fill='x')
@@ -34,6 +39,12 @@ class ScenePanel(ttk.Frame):
         self.sources = ttk.Combobox(bar, state='readonly', width=25)
         self.sources.pack(side='left', padx=4)
         self.sources.bind('<<ComboboxSelected>>', self.choose_source)
+        self.evaluate_button = ttk.Button(bar, text='评价当前外参', command=self.evaluate_current,
+                                          state='disabled')
+        self.evaluate_button.pack(side='left', padx=(4, 2))
+        self.cancel_evaluate_button = ttk.Button(bar, text='取消评价', command=self.cancel_evaluation,
+                                                 state='disabled')
+        self.cancel_evaluate_button.pack(side='left', padx=(0, 6))
         self.planes = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text='显示拟合平面', variable=self.planes, command=self.draw).pack(side='left')
         figure = Figure(figsize=(9, 3.7), dpi=90)
@@ -49,12 +60,19 @@ class ScenePanel(ttk.Frame):
 
     def open(self, report):
         self.report = report
+        self.external_cancel.set()
+        self.external_cancel = Event()
+        self.external_busy = False
+        self.evaluate_button.configure(state='disabled')
+        self.cancel_evaluate_button.configure(state='disabled')
         self.slot = self.custom = None
+        self.selected_external = None
+        self.external_entries = report.external_evaluations()
         self.source = 'joint'
         self.planes.set(True)
         self.bags.configure(values=[f'{s}  ·  {name}' for s,(name,_,_) in report.cases.items()])
         self.bags.current(0)
-        self.sources.configure(values=(*self.standard, self.browse))
+        self.refresh_sources()
         self.sources.current(0)
         if self.results:
             self.results.destroy()
@@ -72,18 +90,132 @@ class ScenePanel(ttk.Frame):
             self.results.current.mounts.insert('', 'end', values=('旧报告未记录', *(['—']*5)))
         self.load()
 
+    def refresh_sources(self, selected=None):
+        self.source_entries = [
+            ('joint', self.standard[0], None),
+            ('initial', self.standard[1], None),
+        ]
+        self.source_entries.extend(
+            ('external', entry.get('_label', Path(entry['_yaml_path']).name), entry)
+            for entry in self.external_entries)
+        self.source_entries.append(('browse', self.browse, None))
+        self.sources.configure(values=[label for _, label, _ in self.source_entries])
+        if selected is None:
+            index = 0
+        else:
+            index = next((i for i, (_, _, entry) in enumerate(self.source_entries)
+                          if entry is selected or (entry and selected and
+                             entry.get('cache_key') == selected.get('cache_key'))), 0)
+        self.sources.current(index)
+
+    def selected_entry(self):
+        index = self.sources.current()
+        return self.source_entries[index] if 0 <= index < len(self.source_entries) else ('joint', self.standard[0], None)
+
+    def activate_source(self, kind, label, entry):
+        self.external_cancel.set()
+        self.external_cancel = Event()
+        self.external_busy = False
+        self.cancel_evaluate_button.configure(state='disabled')
+        self.selected_external = entry if kind == 'external' else None
+        if kind == 'joint':
+            self.source = 'joint'
+        elif kind == 'initial':
+            self.source = 'initial'
+        elif kind == 'external':
+            self.source = Path(entry['_yaml_path'])
+            if entry.get('rows'):
+                self.results.add_external_evaluation(
+                    entry.get('_label', label), entry['rows'], entry.get('mount_changes', {}))
+            else:
+                self.results.clear_external_evaluation()
+        self.evaluate_button.configure(state='normal' if kind == 'external' else 'disabled')
+        self.load()
+
     def choose_source(self, _=None):
-        choice = self.sources.get()
-        if choice == self.browse:
+        kind, label, entry = self.selected_entry()
+        if kind == 'browse':
+            previous = self.selected_external
             path = filedialog.askopenfilename(parent=self, initialdir=self.report.path,
                     filetypes=[('外参 YAML', '*.yaml *.yml'), ('全部文件','*')])
             if not path:
-                self.sources.current(0 if self.source=='joint' else 1 if self.source=='initial' else 2)
+                current = next((i for i, (_, _, item) in enumerate(self.source_entries)
+                                if item is previous), None)
+                if current is None:
+                    current = next((i for i, (source_kind, _, _) in enumerate(self.source_entries)
+                                    if source_kind == self.source), 0)
+                self.sources.current(current)
                 return
-            self.custom = Path(path)
-            self.sources.configure(values=(*self.standard, self.custom.name, self.browse))
-            self.sources.current(2)
-        self.source = ('joint','initial',self.custom)[self.sources.current()]
+            self.custom = Path(path).expanduser().resolve()
+            entry = dict(_label=self.custom.name, _yaml_path=str(self.custom),
+                         source={'path': str(self.custom), 'file_name': self.custom.name})
+            self.external_entries = [item for item in self.external_entries
+                                     if item.get('_yaml_path') != str(self.custom)]
+            self.external_entries.insert(0, entry)
+            self.refresh_sources(entry)
+            kind, label, entry = self.selected_entry()
+        self.activate_source(kind, label, entry)
+
+    def evaluate_current(self):
+        if self.external_busy or not self.selected_external or self.report is None:
+            return
+        entry = self.selected_external
+        if entry.get('rows'):
+            self.results.add_external_evaluation(
+                entry.get('_label', Path(entry['_yaml_path']).name),
+                entry['rows'], entry.get('mount_changes', {}))
+            self.note.set(f"已载入外部评价：{entry.get('_label', Path(entry['_yaml_path']).name)}")
+            return
+        source = Path(entry['_yaml_path'])
+        self.external_cancel = Event()
+        token = self.external_cancel
+        self.external_busy = True
+        self.evaluate_button.configure(state='disabled')
+        self.cancel_evaluate_button.configure(state='normal')
+        self.note.set(f'正在评价外部外参：{source.name}')
+
+        def progress(message):
+            self.events.put(('external_progress', (self, token, message)))
+
+        def worker():
+            try:
+                result = self.report.evaluate_external(source, progress=progress, cancelled=token.is_set)
+                value = (self, token, result, '')
+            except Exception as exc:
+                value = (self, token, None, str(exc))
+            self.events.put(('external_done', value))
+
+        Thread(target=worker, daemon=True).start()
+
+    def cancel_evaluation(self):
+        self.external_cancel.set()
+        self.note.set('正在取消外部外参评价…')
+
+    def receive_external_progress(self, token, message):
+        if token is self.external_cancel and not token.is_set():
+            self.note.set(message)
+
+    def receive_external_result(self, token, result, error):
+        if token is not self.external_cancel:
+            return
+        self.external_busy = False
+        self.cancel_evaluate_button.configure(state='disabled')
+        if error:
+            self.evaluate_button.configure(state='normal')
+            self.note.set(f'外部外参评价失败：{error}')
+            return
+        entry = result
+        self.external_entries = [item for item in self.external_entries
+                                 if item.get('cache_key') != entry.get('cache_key')]
+        self.external_entries.insert(0, entry)
+        self.selected_external = entry
+        self.custom = Path(entry['_yaml_path'])
+        self.source = self.custom
+        self.refresh_sources(entry)
+        self.evaluate_button.configure(state='normal')
+        self.results.add_external_evaluation(entry.get('_label', self.custom.name),
+                                             entry['rows'], entry.get('mount_changes', {}))
+        self.note.set(f"外部外参评价完成：{entry.get('_label', self.custom.name)}")
         self.load()
 
     def load(self):
