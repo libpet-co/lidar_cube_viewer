@@ -403,14 +403,19 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
                 planes[s] = faces
             elif len(faces) == 3 and fit_mode == 'ortho3':
                 from v05_advanced_filter import refine_ortho_trihedral
-                pre_ortho_dev = max(
-                    abs(90.0 - float(np.degrees(np.arccos(np.clip(abs(float(a.normal @ b.normal)), 0.0, 1.0)))))
-                    for a, b in combinations(faces, 2)
-                )
+                saved_pre = [items[k][1].get('pre_ortho_right_angle_deviation_deg') for k in ids]
+                if extrinsics is not None and s == 'front' and any(x is not None for x in saved_pre):
+                    pre_ortho_dev = next(x for x in saved_pre if x is not None)
+                else:
+                    pre_ortho_dev = max(
+                        abs(90.0 - float(np.degrees(np.arccos(np.clip(abs(float(a.normal @ b.normal)), 0.0, 1.0)))))
+                        for a, b in combinations(faces, 2)
+                    )
                 faces, refinement = refine_ortho_trihedral(faces)
                 planes[s] = faces
                 for k, face in zip(ids, faces):
-                    items[k] = (face, items[k][1])
+                    vote = dict(items[k][1], pre_ortho_right_angle_deviation_deg=float(pre_ortho_dev))
+                    items[k] = (face, vote)
             proc.count_raw_inliers(cloud.clouds[s], faces, nearest=True)
             entries = proc.compute_plane_metrics(pts,faces)
             annotate_faces(entries,faces,np.asarray(v.bounds),cloud.clouds[s],fc.voxel_size,True)

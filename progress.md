@@ -706,3 +706,14 @@ RANSAC 和覆盖：
   - `v04_face_selection.py`：执行 `refine_ortho_trihedral()` 前先计算并写入 `summary['pre_ortho_right_angle_deviation_deg']`（原始自由三面最大直角偏差），避免默认 `ortho3` 后界面左图恒为 `0.00°`。
   - `v02_charts.py` / `v02_results.py` / `v02_batch.py`：柱状图左标题改为 `正交前直角偏差（°）`、表格列头改为 `正交前直角差 °`、运行日志优先输出 `正交前直角偏差`；打开不含该字段的旧报告时自动回退显示 `max_right_angle_deviation_deg`，100% 向下兼容。
 - **验证**：`python3 -m py_compile *.py` 通过，`test_v05_channel_bias.py` 2/2 通过，`chart_rows()` 新旧报告兼容性验证通过。
+
+### 2026-12-10 14:38 `aps020_2` 2×2 消融（无补偿 / 仅 `mod4` / 仅 `ortho3` / `mod4 + ortho3`）及 `front` 复验 `pre_ortho` 修复
+
+- **输出目录（仅 `ortho3`，无 `mod4`）**：`/home/libpeet/calibration_ws/data/aps020_2/v05_eval_20261210_ortho3_only/FLRT_V05_result_report_20261210_143831_242697`
+- **2×2 实测结果（`aps020_2`）**：
+  - `OFF`（无 `mod4`、无 `ortho3`）：`16/18` 对，角点 `3.658 cm`（max `8.79 cm`），法向 `3.978°`，`F-T 4.239 cm`，`F-L 4.546 cm`
+  - `仅 mod4`：`18/18` 对，角点 `3.969 cm`（max `8.05 cm`），法向 `3.827°`，`F-T 4.465 cm`，`F-L 3.481 cm`
+  - `仅 ortho3`：`16/18` 对，角点 **`2.717 cm`**（max `5.35 cm`），法向 **`3.331°`**，`F-T 2.742 cm`，`F-L 3.374 cm`
+  - `mod4 + ortho3`：**`18/18` 对**，角点 **`2.643 cm`**（max **`5.07 cm`**），法向 **`2.903°`**，**`F-T 2.498 cm`**，**`F-L 2.233 cm`**
+- **附带修复**：消融中发现复验阶段 `front` 复用初始已正交化参考面时 `pre_ortho_right_angle_deviation_deg` 会被重算为 `0.0°`，已在 `v04_face_selection.py` 中通过 `vote['pre_ortho_right_angle_deviation_deg']` 透传修复。
+- **结论**：单批角点下降的主力是 `ortho3`（`-0.94 cm`），但叠加 `mod4` 后覆盖率（`16→18/18`）、角点、法向（`3.33°→2.90°`）与 `F-L`/`F-T` 全部更优，两者互补增益明确。
