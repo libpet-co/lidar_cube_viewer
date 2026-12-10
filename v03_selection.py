@@ -155,6 +155,13 @@ def prepare(previews, params, progress, cancelled, *, extrinsics=None, pool=None
             extrinsics=extrinsics, pool=pool,
             front_references=front_references, replay_weights=replay_weights,
         )
+    if face_first and os.environ.get('V05_SELECTOR') == 'ortho2d':
+        from v05_ortho2d_selector import prepare_ortho2d
+        return prepare_ortho2d(
+            previews, params, progress, cancelled,
+            extrinsics=extrinsics, pool=pool,
+            front_references=front_references, replay_weights=replay_weights,
+        )
     fc = proc.FilterConfig(voxel_size=params['analysis_voxel'], neighbor_radius=params['filter_radius'],
                            min_neighbors=params['filter_min_neighbors'])
     initial, filtered, pools = {}, {}, []
