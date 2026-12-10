@@ -27,6 +27,7 @@ from lidar_cube_core import AccumulationRequest, accumulate
 from lidar_cube_joint import face_weight
 from experimental_oneface.votes import anchors
 from v03_guidance import annotate_faces
+from v03_planes import support_width
 import v03_selection as legacy
 from v04_face_selection import _plane_stability, compatible_subset, exclude, front_target
 
@@ -228,11 +229,20 @@ def _propose_axis_candidates(points, normals, svar, axis_dir, max_candidates=3):
         inside = r_all <= tau
         if int(inside.sum()) < minimum:
             continue
+        inlier_pts = pts[inside]
+        # 2D short-span guard (>= 8 cm): kills narrow side-slices & single-scanline peaks
+        if float(support_width(inlier_pts, f.normal)) < 0.08 - 1e-8:
+            continue
         f = proc.PlaneResult(f.normal, f.offset, inside, r_all)
-        f.points = pts[inside].astype(np.float32)
+        f.points = inlier_pts.astype(np.float32)
         f.distance_threshold = tau
 
-        score = float(np.maximum(0.0, 1.0 - (r_all / 0.018) ** 2).sum())
+        # Area-balanced score: reward 4 cm 2D spatial coverage, not just raw point density
+        _, _, vh = np.linalg.svd(inlier_pts - inlier_pts.mean(axis=0), full_matrices=False)
+        uv = (inlier_pts - inlier_pts.mean(axis=0)) @ vh[:2].T
+        cells_4cm = len(np.unique(np.floor(uv / 0.04).astype(int), axis=0))
+        q_score = float(np.maximum(0.0, 1.0 - (r_all / 0.018) ** 2).sum())
+        score = q_score * (0.5 + 0.05 * cells_4cm)
 
         # Deduplicate same physical face: within (5 deg, 2.5 cm) OR >= 50% inlier overlap
         merged = False
@@ -265,22 +275,33 @@ def _trihedral_ok(planes):
     return True
 
 
-def _pick_single_run(points, axes, active_axes, peer_anchors=None):
-    """Single deterministic extraction on a (subsampled) cloud with cross-radar pre-filter."""
+def _pick_single_run(points, axes, active_axes, peer_anchors=None, max_dist_m=0.10):
+    """Single deterministic extraction on a (subsampled) cloud with 3D peer co-visibility."""
     normals, svar = _estimate_local_normals(points)
     cands_by_axis = [[] for _ in range(3)]
+    cos25 = float(np.cos(np.deg2rad(25.0)))
     if len(points) >= 20 and axes is not None:
         for axis in active_axes:
             cands = _propose_axis_candidates(points, normals, svar, axes[axis], max_candidates=3)
-            # Cross-radar pre-filter BEFORE trihedral / margin selection:
-            # drop ghost/tilted candidates that disagree (>25 deg or >15 cm) with peer radars.
+            # 3D cross-radar co-visibility filter & Evidence-style weighting:
+            # crushes 9-14 cm shifted parallel ghost planes by ~20x-50x.
             if cands and peer_anchors and peer_anchors[axis]:
                 peers = peer_anchors[axis]
-                filtered = [
-                    (p, sc) for p, sc in cands
-                    if any(_cross_radar_consistent(p, q) for q in peers)
-                ]
-                cands = filtered
+                weighted = []
+                for p, sc in cands:
+                    e_list = []
+                    for q in peers:
+                        if abs(float(p.normal @ q.normal)) < cos25:
+                            continue
+                        if not _cross_radar_consistent(p, q, max_dist_m=max_dist_m):
+                            continue
+                        q_pts = np.asarray(q.points, dtype=np.float64)
+                        e_list.append(float(np.median(np.abs(q_pts @ p.normal + p.offset))))
+                    if e_list:
+                        e_peer = min(e_list)
+                        ev_w = 1.0 / (1.0 + (e_peer / 0.020) ** 2)
+                        weighted.append((p, sc * ev_w))
+                cands = weighted
             cands_by_axis[axis] = cands
 
     available_axes = [ax for ax in active_axes if cands_by_axis[ax]]
@@ -382,8 +403,8 @@ def _cluster_seed_planes(cands_by_seed):
     return p, info
 
 
-def _select_sensor_faces(points, axes, active_axes, peer_anchors=None):
-    """10-subsample unified extraction with cross-radar pre-filter + real u_seed_mm + edge-strip."""
+def _select_sensor_faces(points, axes, active_axes, peer_anchors=None, max_dist_m=0.10):
+    """10-subsample unified extraction with cross-radar co-visibility + real u_seed_mm + edge-strip."""
     choices = [{} for _ in range(3)]
     pts = np.asarray(points, dtype=np.float64)
     if len(pts) >= 20 and axes is not None:
@@ -394,7 +415,7 @@ def _select_sensor_faces(points, axes, active_axes, peer_anchors=None):
             take = np.zeros(count, bool)
             take[rng.choice(count, int(np.ceil(0.85 * count)), replace=False)] = True
             sub_pts = pts[take[ids]]
-            combo = _pick_single_run(sub_pts, axes, active_axes, peer_anchors=peer_anchors)
+            combo = _pick_single_run(sub_pts, axes, active_axes, peer_anchors=peer_anchors, max_dist_m=max_dist_m)
             for ax, (plane, _sc) in combo.items():
                 choices[ax][seed] = plane
 
@@ -485,6 +506,7 @@ def _resolve_slot_unified(filtered_by_side, fixed):
         else:
             full_pools[side] = [[], [], []]
 
+    max_dist_m = 0.05 if fixed is not None else 0.10
     by_side = {}
     for side, pts in filtered_by_side.items():
         if fixed is not None and side == 'front':
@@ -495,9 +517,9 @@ def _resolve_slot_unified(filtered_by_side, fixed):
                 [q for other, pools in full_pools.items() if other != side for q in pools[ax]]
                 for ax in range(3)
             ]
-            by_side[side] = _select_sensor_faces(pts, axes, allowed, peer_anchors=peer_anchors)
+            by_side[side] = _select_sensor_faces(pts, axes, allowed, peer_anchors=peer_anchors, max_dist_m=max_dist_m)
 
-    # Cross-radar consistency per axis (angle <= 25 deg AND distance <= 15 cm)
+    # Cross-radar consistency per axis (angle <= 25 deg AND staged distance <= 10cm init / 5cm replay)
     for axis in range(3):
         sides = list(by_side)
         items = [by_side[s][axis] for s in sides]
@@ -508,7 +530,7 @@ def _resolve_slot_unified(filtered_by_side, fixed):
         def consistent(g):
             if fixed is not None and 0 in valid and 0 not in g:
                 return False
-            return all(_cross_radar_consistent(items[i][0], items[j][0]) for i, j in combinations(g, 2))
+            return all(_cross_radar_consistent(items[i][0], items[j][0], max_dist_m=max_dist_m) for i, j in combinations(g, 2))
 
         keep = compatible_subset(
             valid, consistent,
