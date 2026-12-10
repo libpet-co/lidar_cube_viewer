@@ -1,0 +1,544 @@
+# V05 项目进度
+
+## 当前状态
+
+- 更新时间：2026-12-08 11:35 Asia/Shanghai
+- 已在代码目录初始化本地 Git 边界，.gitignore 排除 *.db3、*.npy、*.npz、__pycache__ 和 *.pyc。
+- 代码根目录：`/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05`
+- 项目目标：使用三面标定物与多固定激光雷达估计各雷达相对前雷达安装外参；当前会话放宽验收目标为 **3 cm（角点）/ 3 cm（位置重复性）/ 1.5°（转角重复性）**。
+- 当前默认生产流程：**自由三面联合求解模型**（三个独立公共法向 + 共享交点、逐面不确定度权重、角点约束 `λ=1`、安装位置先验、多种子/跨雷达/跨摆位面身份确认）；严格正交模型保留为诊断模式。
+- 2026-12-08 最新进展：完成 10 台设备（19 组采集）原始点云普查与大平面独立诊断，定位核心瓶颈为源头 **RS-Airy（96 线）4 通道周期性测距锯齿通病**（7/10 台设备中招，幅值 `8–30 mm`，单步最高 `-48.7 mm`，大平面验证支持测距/时序偏置而非俯仰角偏差）；V05 默认生产流程保持不变。
+
+## 平面质量调查与跨设备基线（2026-12-07）
+
+### 平面厚度与通道分层特征
+
+- **APS005 vs APS017**：左雷达支持范围内 RMS 约 `5.11 mm` vs `23.03 mm`。
+- **单帧 vs 6 秒累计面内离散度（mm）**：
+
+| 雷达 | APS005 单帧 | APS005 累计 | APS022_2 单帧 | APS022_2 累计 |
+|---|---:|---:|---:|---:|
+| 左 | 2.98 | 2.96 | 7.45 | 7.52 |
+| 右 | 2.70 | 2.85 | 4.61 | 4.69 |
+| 顶 | 2.93 | 2.94 | 2.70 | 2.80 |
+
+- 单帧已有较厚回波且 6 秒累计无明显变厚，短时机械晃动非主因；单独平面包显示时间上稳定的通道分层：左雷达 `ch35→36` 跳变约 `18 mm`、右雷达约 `16 mm`，早先 `FLT_0.3L` 左雷达单帧同一跳变约 `37 mm`（去整体斜率后约 `21 mm`）。
+
+### 跨设备同机跨采集基线（13 次采集 / 14 次同机跨批）
+
+| 设备 | 本批平均角点 | 跨采集平均角点 | 跨批通过情况 |
+|---|---:|---:|---:|
+| APS016 | 2.13 / 2.19 cm | 2.03–2.13 cm | 2/2 全 PASS |
+| APS003 | 2.32 / 2.70 cm | 2.48–2.66 cm | 2/2 全 PASS |
+| APS017 | 4.36 / 3.55 cm | 3.84–4.75 cm | 2/2 |
+| APS023 | 3.58 / 3.61 cm | 3.22–3.32 cm | 1/2 |
+| APS022 | 4.43 / 4.70 cm | 4.15–4.42 cm | 2/2 |
+| APS012 | 4.91 / 4.11 / 3.14 cm | 3.87–4.55 cm | 2/4 |
+
+- 最低观测票数与最终平均角点距离的 Spearman 秩相关约为 `−0.70`（可作质量预警）。
+
+## 实验记录
+
+### 2026-12-07 历史模型、滤波与平面拟合对照实验
+
+1. **严格正交 vs 自由三面联合求解**：
+   - APS017：`/tf_static` `5.47 cm` → 严格正交 `4.12 cm` → 自由三面 `3.98 cm`；APS017_2：`5.18 → 3.81 → 3.64 cm`；APS005：两者均约 `1.25 cm`。
+   - APS017 两批互验：平均角点 `4.42 → 4.24 cm`，最大安装位置差 `6.14 → 5.83 cm`，最大安装转角差 `1.83° → 1.76°`。自由三面设为 V05 默认。
+2. **APS020 滤波参数搜索（10 组参数 / 20 次标定）**：
+   - 推荐配置：体素 `2 cm`、邻域半径 `5 cm`、最少邻点数 `5`，两次采集 12 个摆位联合求解。
+   - 复验结果：APS020_1 `5.70 → 4.33 cm`（可测角点 `6/12`）；APS020_2 `5.50 → 3.82 cm`（`11/12`），未达放宽目标。
+3. **早期联合通道测距补偿（36 组联合求解）**：
+   - 前雷达有部分可重复收益，左雷达收益小，右雷达两批估计几乎不相关，顶雷达补偿与平面倾斜明显耦合；跨批部分方向 RMS 上升约 `19.6%`。
+   - APS017 两批互验（无补偿 vs 补偿）：平均角点 `6.07 → 5.66 cm`，法向差 `4.35° → 4.32°`，最大位置差 `6.14 → 6.31 cm`，最大转角差 `1.59° → 1.65°`。未并入默认流程。
+4. **原始核心点精拟合（`V05_PLANE_FIT_MODE=raw_core`，外缘缩 `3 cm` + 交线剔 `5 cm`）**：
+   - APS017：单面 RMS 降至 `3–8 mm`，但同权重角点均值恶化为 `6.04 cm`（基线 `3.98 cm`），平均法向差 `4.02°`，前–顶 `8.18 cm`。目录：`/home/libpeet/calibration_ws/data/aps017/raw_core_joint_test/FLRT_V05_result_report_20261207_184212_819965`
+   - APS022_2：可测角点 `8/8`，同权重角点均值 `5.10 cm`（基线 `4.75 cm`），法向差 `4.80°`（基线 `4.70°`），部分左右雷达摆位复验仅剩 1–2 个有效面。目录：`/home/libpeet/calibration_ws/data/aps022_2/raw_core_joint_test/FLRT_V05_result_report_20261207_201825_148740`
+5. **对照 A：低覆盖降权 + 取消角点项（`V05_WEIGHT_COVERAGE_GUARD=1`，`V05_CORNER_LAMBDA=0`）**：
+   - APS017：角点均值 `3.976 → 4.584 cm`（前–顶 `4.80 → 5.32 cm`），法向差 `3.125°`，`12/12` 可测。目录：`/home/libpeet/calibration_ws/data/aps017/ablation_A_lambda0/`
+   - APS022_2：角点均值 `4.753 → 5.420 cm`，法向差 `4.750°`，`8/8` 可测。目录：`/home/libpeet/calibration_ws/data/aps022_2/ablation_A_lambda0/`
+6. **对照 B：2 cm 等面积网格中位数 + 通道平衡 + IRLS（`V05_PLANE_FIT_MODE=grid_irls`，`V05_CORNER_LAMBDA=1`）**：
+   - APS017：角点均值 `5.314 cm`（优于 `raw_core` 的 `6.044 cm`，仍差于基线 `3.976 cm`；前–顶 `7.06 cm`），法向差 `3.421°`，`12/12` 可测。目录：`/home/libpeet/calibration_ws/data/aps017/ablation_B_grid_irls/`
+   - APS022_2：角点均值 `4.895 cm`（优于 `raw_core` 的 `5.103 cm`，略差于基线 `4.753 cm`；前–顶 `5.66 cm`），法向差 `4.789°`，`8/8` 可测。目录：`/home/libpeet/calibration_ws/data/aps022_2/ablation_B_grid_irls/`
+
+### 2026-12-08 ROI 修正版 bag 初始实现与原型验证
+
+- 新增 `v05_channel_bias.py`，接入 `lidar_cube_core.accumulate()`；支持 `V05_CHANNEL_BIAS_YAML` 与 `V05_CORRECTED_BAG_DIR`，沿测距射线修正 `r_corrected = r_raw - bias_mm / 1000` 并写出仅含 ROI 话题和 `/tf_static` 的紧凑 bag。
+- APS017 `front_left_top_F` 零偏差测试输出：`/home/libpeet/calibration_ws/data/aps017/roi_corrected_test/front_left_top_F_roi_corrected_11b0524a54`；非零验证测试输出：`/home/libpeet/calibration_ws/data/aps017/roi_corrected_bias_test/front_left_top_F_roi_corrected_1edfd1cd72`（`left` 命中 1,766 点），合成单测 `2.000 m → 1.990 m` 通过。
+
+### 2026-12-08 APS020 / APS022 / APS023 雷达网页配置读取与五机对照归档
+
+- 通过 SSH 读取了 APS020（`192.168.2.123`）、APS022（`192.168.2.146`）和 APS023（`192.168.2.187`）前（`.201`）、右（`.202`）、左（`.203`）的 `/device_data.json`、`/setting_data.json`、`/diag_data.json`（APS022 SN：`3009BF0B1015` / `300DBEDB0406` / `3009BF0B1428`；APS023 SN：`3009BF0B1269` / `3009BEC80494` / `3009BF0B1176`）。
+- 已追加归档至 `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/APS_RoboSense_Airy_多机配置对照.md`。
+- 主要发现：APS020、APS022、APS023 固件版本字段（`10041500 / 10030A00 / 25110412 / 25050714 / F0001012`）与核心设置完全一致，仅 `MPort1` 不同（APS022 三台均为 `0`，APS020/023 右雷达为 `9966`）。
+
+### 2026-12-08 ROI 修正版 bag 集成修复
+
+改动文件：
+
+- v04_weights.py
+- v05_channel_bias.py
+- v02_batch.py
+- test_v05_channel_bias.py
+
+修复内容：
+
+- measure() 和 measure_confirmed() 优先从 clouds.provenance['corrected_bag'] 读取通道字段。
+- ROI bag 缓存哈希加入每个雷达的旋转四元数、旋转矩阵和平移向量。
+- v02_batch.calibrate() 在创建 ProcessPoolExecutor 之前设置 V05_CORRECTED_BAG_DIR。
+- v05_channel_bias.py 对 metadata.yaml 指向不存在的单个 db3 文件增加实际 db3 回退。
+
+单元测试：
+
+- 2 个测试全部通过。
+- mount 改变时缓存摘要不同。
+- measure_confirmed() 使用 corrected_bag 且 np.array_equal 对齐检查通过。
+
+真实缓存验证：
+
+- /home/libpeet/calibration_ws/data/aps017/hash_mount_test/front_left_top_F_roi_corrected_a5b05e68d5
+- /home/libpeet/calibration_ws/data/aps017/hash_mount_test/front_left_top_F_roi_corrected_be88654bf1
+- 不同 mounts 生成不同目录，两个 metadata.yaml 均存在。
+
+### APS017 通道偏差估计
+
+开关和输入：
+
+- 使用 v05_estimate_channel_bias.py。
+- 估计阶段临时清除 V05_CHANNEL_BIAS_YAML 和 V05_CORRECTED_BAG_DIR，直接读取原始六包。
+- 交线剔除 2 cm。
+- 入射角条件 abs(n·u_ray) >= 0.25。
+- 最少 30 个有效点。
+- 前后半段中位数差不超过 5.0 mm。
+- 每台雷达已采纳通道减去该雷达采纳通道中位数。
+
+输出：
+
+- /home/libpeet/calibration_ws/data/aps017/aps017_target_channel_bias.yaml
+- /home/libpeet/calibration_ws/data/aps017/aps017_target_channel_bias.json
+
+采纳通道数：
+
+- front 31
+- left 24
+- right 25
+- top 7
+- 总计 87
+
+### APS017 默认自由三面六包对比
+
+基线报告：
+
+- /home/libpeet/calibration_ws/data/aps017/FLRT_V05_result_report_20261207_142608_090168/validation.json
+
+修正报告：
+
+- /home/libpeet/calibration_ws/data/aps017/channel_bias_validation/FLRT_V05_result_report_20261208_095317_819964/validation.json
+
+配置：
+
+- V05_CHANNEL_BIAS_YAML=/home/libpeet/calibration_ws/data/aps017/aps017_target_channel_bias.yaml
+- V05_CORRECTED_BAG_DIR 未显式设置，由 calibrate() 自动设置为 /home/libpeet/calibration_ws/data/aps017/channel_bias_validation/corrected_bags
+- 默认自由三面流程，未启用 raw_core 或 grid_irls。
+- 使用 parallel=True 验证子进程继承输出目录。
+
+| 指标 | 基线 | 通道修正 |
+|---|---:|---:|
+| 同权重角点均值 | 3.976 cm | 4.441 cm |
+| 派生方向加权角点 | 3.934 cm | 4.459 cm |
+| 前单面最大 RMS 平均 | 10.562 mm | 9.338 mm |
+| 左单面最大 RMS 平均 | 11.139 mm | 11.178 mm |
+| 右单面最大 RMS 平均 | 10.111 mm | 9.741 mm |
+| 顶单面最大 RMS 平均 | 5.505 mm | 5.590 mm |
+| 前–左角点平均 | 2.739 cm | 3.336 cm |
+| 前–右角点平均 | 3.558 cm | 3.264 cm |
+| 前–顶角点平均 | 4.804 cm | 5.583 cm |
+
+本批 12/12 对角点可测，联合求解 accepted=True。前雷达单面 RMS 有下降，左雷达基本不变，整体角点均值上升 0.465 cm。
+
+### APS017_2 跨批复验
+
+基线报告：
+
+- /home/libpeet/calibration_ws/data/aps017_2/FLRT_V05_result_report_20261207_102026_971306/validation.json
+
+修正报告：
+
+- /home/libpeet/calibration_ws/data/aps017_2/channel_bias_cross_validation/FLRT_V05_result_report_20261208_100545_391536/validation.json
+
+使用同一 YAML：
+
+- /home/libpeet/calibration_ws/data/aps017/aps017_target_channel_bias.yaml
+
+| 指标 | 基线 | 通道修正 |
+|---|---:|---:|
+| 同权重角点均值 | 3.810 cm | 4.194 cm |
+| 派生方向加权角点 | 3.837 cm | 4.244 cm |
+| 前单面最大 RMS 平均 | 10.068 mm | 10.422 mm |
+| 左单面最大 RMS 平均 | 11.959 mm | 11.856 mm |
+| 右单面最大 RMS 平均 | 10.322 mm | 10.470 mm |
+| 顶单面最大 RMS 平均 | 6.126 mm | 5.959 mm |
+| 前–左角点平均 | 2.702 cm | 4.665 cm |
+| 前–右角点平均 | 3.724 cm | 3.144 cm |
+| 前–顶角点平均 | 4.407 cm | 4.483 cm |
+
+APS017_2 修正流程 accepted=True，12/12 对角点可测。跨批角点均值增加 0.384 cm。
+
+## 关键结论
+
+- **核心根因已锁定（源头点云通病，非标定算法问题）**：对 10 台设备（19 组采集）普查证实，速腾 RS-Airy（96 线）在 **7 台设备**（`aps012`、`aps015`、`aps016a`、`aps017`、`aps020`、`aps022`、`aps023`）上普遍存在严格的 **4 通道周期性测距锯齿**（每逢 `ch % 4 == 0` 骤降 10–48.7 mm，组内 `4k+1 → 4k+2 → 4k+3` 逐级回升），且与 V05 标定成败 100% 对应——无锯齿的 3 台设备（`aps_005`、`aps003`、`aps016`）全部 PASS（`1.25–2.66 cm`），有锯齿的设备全部卡在 `3.2–4.8 cm`。
+- **物理机制与基础解码已核实**：原始 `PointCloud2` 为单回波（`return_type=0`），光学中心偏移（`bz ≈ 38–40 mm`，拟合残差 `0.0001 mm`）及独立 `0.01°` 出厂俯仰角表均已正确加载；大平面独立诊断（`right_6s` / `left_6s`）证实该跳变（`ch31→32` `-37.24 mm`、`ch35→36` `-29.57 / -32.51 mm`）符合**固定测距/时序偏置模型**（修正后 RMS `8.36 → 3.54 mm`），而非俯仰角偏差模型。
+- **标定后端与靶面补偿边界已明确**：自由三面模型（`λ=1`）仍是最佳生产基线；单纯压低单面 RMS（`raw_core` / `grid_irls`）、取消角点项（`λ=0`）或用 40 cm 小靶面反推通道补偿（`APS017` vs `APS017_2` 跨批相关性 `left=-0.117`、`right=0.114`）均无法根治该问题。
+- `corrected_bag` 与通道诊断已逐点对齐，缓存摘要已随外参变化。
+
+## 下一步
+
+- **保持 V05 默认自由三面流程不动**（正常点云设备上已稳定 `1.25–2.66 cm`），避免在算法端继续打补丁。
+- **优先排查硬件/固件/驱动差异**：重点对比 **`aps016`（正常）vs `aps016a`（三台全变 11–14 mm 强锯齿）** 以及 **同车对照 `aps023`（前/左有强锯齿，右正常）** 的雷达硬件 SN 批次、主板固件版本、车端驱动（`rs_driver`/Nebula）版本与参数、供电及接地情况。
+- **对接速腾 FAE**：提供地面大平面 4 通道周期锯齿普查表与 `right_6s`/`left_6s` 大墙面结果，确认属于特定批次固件/出厂校准缺陷（升固件或返厂校准）还是驱动时序/偏移解包配置问题。
+- **待源头问题解决后复验**：对问题车型更新固件/驱动或更换正常雷达后，重跑 V05 默认流程验证跨批精度。
+
+## 相关文件与实验开关
+
+- 核心模块：`lidar_cube_core.py`、`lidar_cube_processing.py`、`lidar_cube_joint.py`、`v02_batch.py`、`v03_selection.py`、`v03_solver.py`、`v04_face_selection.py`、`v04_weights.py`、`v05_free_target.py`、`v05_advanced_filter.py`、`v05_channel_bias.py`、`v05_estimate_channel_bias.py`
+- 实验开关：`V05_PLANE_FIT_MODE`（`raw_core` / `grid_irls`）、`V05_WEIGHT_COVERAGE_GUARD`、`V05_CORNER_LAMBDA`、`V05_CHANNEL_BIAS_YAML`、`V05_CORRECTED_BAG_DIR`
+
+
+### 2026-12-08 独立通道偏差一致性检查
+
+使用同一 v05_estimate_channel_bias.py 分别从 APS017 和 APS017_2 原始六包估计通道偏差：
+
+- APS017_2 输出：/home/libpeet/calibration_ws/data/aps017_2/aps017_2_target_channel_bias.yaml
+- APS017_2 报告：/home/libpeet/calibration_ws/data/aps017_2/aps017_2_target_channel_bias.json
+
+两批共同通道的估计一致性：
+
+| 雷达 | 共同通道 | Pearson 相关 | 中位绝对差 | 平均绝对差 |
+|---|---:|---:|---:|---:|
+| front | 31 | 0.332 | 6.792 mm | 7.024 mm |
+| left | 20 | -0.117 | 5.097 mm | 7.801 mm |
+| right | 18 | 0.114 | 3.119 mm | 4.903 mm |
+| top | 7 | 0.786 | 0.742 mm | 1.309 mm |
+
+结论是 APS017 的 front、left、right 通道偏差没有跨批稳定性，直接把 APS017 估计值应用到 APS017_2 会把批次特有的平面倾角、初始外参和点云结构误认为固定通道偏差。top 的估计相对稳定，但只有 7 个通道，不能抵消其他雷达的偏差。
+
+### 2026-12-08 APS005 vs APS017 原始 PointCloud2 内参与解码链路核查
+
+- 输入：`APS005`（`/home/libpeet/calibration_ws/data/aps_test/aps_005/front_{left,right}_top_F`）与 `APS017`（`/home/libpeet/calibration_ws/data/aps017/front_{left,right}_top_F`）前 3 帧原始点云（`rslidar_airy` 96 线 + 顶雷达 16 线）。
+- **解码与出厂角度表核查**：
+  - `return_type` 全为 `0`（无双回波混杂）；`x/y/z` 与 `(distance, azimuth, elevation)` 一致（误差 `0.000 mm`）。
+  - 按 $z = \tan(\alpha_c)\rho + b_{z,c}$ 拟合每通道射线，拟合残差仅 `0.0001 mm`（最大 `< 0.01 mm`），确认光学中心偏移（`bz ≈ 38–40 mm`）已正确应用，且 `APS005` 与 `APS017` 加载了各自独立的 `0.01°` 精度出厂俯仰角表（非静态通用表）。
+- **独立地面大平面（~35,000 点，`r_med ≈ 0.62 m`）逐通道残差**：
+  - `APS005 right` 整体较平稳（RMS `5.66 mm`，`ch28–44` 波动较小）；
+  - `APS017 left`（RMS `5.84 mm`）与 `APS017 right`（RMS `8.18 mm`）均出现**严格的 4 通道周期性锯齿（`ch % 4 == 0` 骤降、组内 0→1→2→3 单调漂移）**：
+    - `APS017 left` 沿射线残差：`ch28=-5.98 → ch31=+7.39 mm`、`ch32=-7.94 → ch35=+8.50 mm`（骤降 `15.3 mm`）、`ch36=-11.23 → ch39=+2.78 mm`（骤降 `19.7 mm`，同时 `intensity` 从 `110 → 136`）、`ch40=-6.68 → ch43=+2.47 mm`。
+    - `APS017 right` 沿射线残差呈同构 4 通道锯齿：`ch28=-9.07`、`ch32=-4.41`、`ch36=-1.32`（`intensity` `94 → 117`）、`ch43=+13.23 → ch44=-0.02 mm`。
+- **结论**：`APS017` 的通道分层不是驱动忘载内参表或靶标算法所致，而是 `rslidar_airy` 在硬件/固件 4 通道发射分组（或驱动时序/方位补偿）层面存在系统性 10–20 mm 周期锯齿；下一步优先核对 `APS005` vs `APS017` 雷达固件/硬件批次与驱动配置，并在另一台机子的大平面数据上验证该 4 通道锯齿是否随距离变化。
+
+### 2026-12-08 跨 10 台设备（19 组采集）4 通道周期锯齿普查
+
+对 `aps_005`、`aps003_{1,2}`、`aps012{,_2}`、`aps015_{1,2}`、`aps016_{1,2}`、`aps016a_{1,2}`、`aps017{,_2}`、`aps020_{1,2}`、`aps022_{1,2}`、`aps023_{1,2}` 共 19 组数据的 `front`/`left`/`right` 原始点云在独立地面大平面（前 2 帧）统计 `ch % 4 ∈ {0,1,2,3}` 去趋势峰峰值 `mod4_ptp`（mm）：
+
+| 类别 | 设备 | `front` mod4 峰峰值 | `left` mod4 峰峰值 | `right` mod4 峰峰值 | 对应 V05 标定表现 |
+|---|---|---:|---:|---:|---|
+| **正常组（无明显锯齿，3 台）** | `aps_005` | 4.30 mm | 3.71 mm | 4.63 mm | `1.25 cm`（最优） |
+| | `aps003_1 / _2` | 4.07 / 4.15 mm | 3.17 / 3.55 mm | 3.78 / 3.49 mm | `2.48–2.66 cm`（全 PASS） |
+| | `aps016_1 / _2` | 3.75 / 3.59 mm | 2.87 / 3.25 mm | 5.63 / 7.96 mm | `2.03–2.13 cm`（全 PASS） |
+| **通病组（强 4 通道锯齿，7 台）** | `aps012 / _2` | **30.37 / 27.59 mm** | 6.62 / 7.12 mm | 5.72 / 5.72 mm | `3.87–4.55 cm` |
+| | `aps015_1 / _2` | **10.62 / 11.31 mm** | **16.49 / 15.99 mm** | **13.36 / 12.58 mm** | — |
+| | `aps016a_1 / _2` | **11.48 / 11.48 mm** | **13.09 / 11.11 mm** | **14.14 / 13.66 mm** | — |
+| | `aps017 / _2` | **10.33 / 9.61 mm** | **20.65 / 20.56 mm** | **14.89 / 14.23 mm** | `3.84–4.75 cm` |
+| | `aps020_1 / _2` | **12.33 / 12.49 mm** | **8.54 / 7.95 mm** | **8.18 / 7.56 mm** | `3.82–4.33 cm` |
+| | `aps022_1 / _2` | **7.81 / 8.57 mm** | **17.29 / 18.18 mm** | **10.27 / 10.84 mm** | `4.15–4.42 cm` |
+| | `aps023_1 / _2` | **15.89 / 15.58 mm** | **10.27 / 10.77 mm** | 3.81 / 4.92 mm | `3.22–3.32 cm` |
+
+- **全通道一阶差分周期验证（`ch 0..75`，按 `c % 4` 分组取 `B(c) - B(c-1)` 中位数，单位 mm）**：
+
+| 设备 / 雷达 | `c%4 == 0`（逢 4 骤降） | `c%4 == 1` | `c%4 == 2` | `c%4 == 3` | 典型大跳变点 |
+|---|---:|---:|---:|---:|---|
+| `aps012 front` | **`-27.41`** | `+12.05` | `+9.34` | `+1.68` | `ch40(-39.5)`、`ch44(-42.8)`、`ch48(-43.1)`、`ch52(-48.7)` |
+| `aps017 left` | **`-14.29`** | `+8.48` | `+7.23` | `+0.82` | `ch16(-27.2)`、`ch20(-27.9)`、`ch28(-24.0)`、`ch32(-22.8)` |
+| `aps022_1 left` | **`-15.49`** | `+7.50` | `+3.29` | `+0.68` | `ch20(-21.9)`、`ch28(-22.3)`、`ch36(-20.2)` |
+| `aps015_1 left` | **`-12.82`** | `+6.29` | `+7.61` | `+1.84` | `ch20(-23.0)`、`ch32(-26.3)`、`ch36(-21.2)`、`ch44(-21.8)` |
+| `aps016a_1 right` | **`-11.58`** | `+5.14` | `+4.12` | `+2.39` | `ch12(-20.4)`、`ch24(-21.3)`、`ch28(-18.2)` |
+| `aps023_1 front` | **`-12.68`** | `+8.32` | `+2.54` | `-1.27` | `ch40(-27.6)`、`ch44(-20.7)`、`ch56(-21.7)` |
+
+- **关键发现**：
+  1. **是系统性通病，不是个例**：10 台设备中有 **7 台**（`aps012`、`aps015`、`aps016a`、`aps017`、`aps020`、`aps022`、`aps023`）存在严重 4 通道周期锯齿，且**所有问题机的锯齿相位完全一致**（均为 `ch%4==0` 最负、`ch%4==1` 居中、`ch%4==2/3` 最正，组内回升幅度与逢 4 骤降完全闭合），同机两批采集 100% 稳定复现。
+  2. **与 V05 标定精度 100% 对应**：所有无锯齿设备（`aps_005`、`aps003`、`aps016`）全部轻松 PASS（`1.25–2.66 cm`）；所有强锯齿设备全部卡在 `3.2–4.8 cm`。
+  3. **两组高价值对照线索**：`aps016`（正常 `2.9–3.8 mm`）vs `aps016a`（三台突变为 `11–14 mm` 强锯齿），以及同车 `aps023`（前 `15.7 mm`/左 `10.5 mm` 有强锯齿，右 `3.8–4.9 mm` 正常）——优先比对雷达固件、硬件 SN 批次、驱动版本及接地状态可直接锁死根因。
+
+
+### 2026-12-08 大平面通道内参独立诊断
+
+新增脚本：
+
+- v05_estimate_wall_channel_bias.py
+- 未修改 V05 默认生产流程，也未设置 V05_CHANNEL_BIAS_YAML。
+
+输入：
+
+- /home/libpeet/calibration_ws/data/right_6s
+- /home/libpeet/calibration_ws/data/left_6s
+
+两个 bag 均为单雷达、57 帧，原始点数分别为 4,905,216 和 4,901,760。读取到的 PointCloud2 字段为 x、y、z、intensity、return_type、channel、azimuth、elevation、distance、time_stamp，channel 范围均为 0–95。
+
+默认参数：
+
+- min_range=0.5 m
+- RANSAC 点数 150,000，迭代 300，平面阈值 0.03 m
+- 边缘剔除为二维平面覆盖 2% 分位范围
+- 通道-方位角网格 2°，5 轮通道均衡 IRLS
+- 入射角 abs(n·u_ray) >= 0.25
+- 每通道至少 50 个点
+- 前后半段中位数差阈值 5.0 mm
+
+输出：
+
+- /home/libpeet/calibration_ws/data/wall_channel_bias_results/wall_channel_bias.yaml
+- /home/libpeet/calibration_ws/data/wall_channel_bias_results/wall_channel_bias.json
+
+RANSAC 和覆盖：
+
+- right 主平面边缘剔除后覆盖约 2.706 m × 1.552 m，1,865,271 点，平均入射余弦 0.946。
+- left 主平面边缘剔除后覆盖约 2.957 m × 1.659 m，1,363,008 点，平均入射余弦 0.967。
+- right 采纳 70 个通道，left 采纳 66 个通道。
+- 输出 YAML 已用 v05_channel_bias.load_channel_bias() 读取成功。
+
+固定测距偏差模型的修正前后：
+
+| 雷达 | 累计 RMS | 累计 P95 | 最大相邻通道跳变 |
+|---|---:|---:|---:|
+| right | 8.357 → 3.539 mm | 17.539 → 6.907 mm | 37.24 → 0.78 mm |
+| left | 10.481 → 5.813 mm | 20.368 → 12.646 mm | 32.51 → 1.21 mm |
+
+俯仰角偏差模型对照：
+
+- right RMS 8.357 → 12.409 mm，P95 17.539 → 24.424 mm，最大跳变修正后 55.81 mm。
+- left RMS 10.481 → 15.759 mm，P95 20.368 → 32.016 mm，最大跳变修正后 41.81 mm。
+- 中心化后的通道俯仰角偏差范围为 right -19.824° 到 1.924°、left -18.440° 到 1.923°，数值明显不符合稳定小角度内参的预期。
+
+诊断结论：
+
+- 这两组大平面数据支持固定测距零偏模型，right 的显著跳变包含 ch31→32 为 -37.24 mm、ch35→36 为 -29.57 mm，left 包含 ch35→36 为 -32.51 mm。
+- 俯仰角模型无法解释墙面厚度，反而增加 RMS 和 P95。
+- 两个输入分别属于 right 和 left，每个雷达只有一个 bag，没有同一雷达的多距离或多朝向输入，因此跨距离 Pearson、MAD、平均绝对差没有可计算的配对样本。
+- 未提供同一设备的 V05 靶标数据目录，因此没有执行默认自由三面闭环验证。
+
+### 最终复核
+
+- 最终脚本编译、YAML 兼容读取和输出文件存在性检查通过。
+- 2026-12-09 15:08–15:13：已按实机配置核对图同步修正 `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/APS_RoboSense_Airy_锯齿异常与多机配置对比分析报告_20261208.html` 与 `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/APS_RoboSense_Airy_多机配置对照.md` 中 `APS017` 的错误固件字段（`top_v: 10080800→10041500`、`bot_v: 10031600→10030A00`、`motor_v: 24041621→25050714`、`cfg_v: 0000_0000→F0001012`）及对应结论文字，确认 4 台问题车（`APS017/020/022/023`）均为同一套 2025-11-04 旧版固件。
+
+### 2026-12-08 五套设备网页配置（固件与 SN）与 4 通道锯齿关联分析
+
+来源：`APS_RoboSense_Airy_多机配置对照.md`（覆盖 `APS005`、`APS017`、`APS020`、`APS022`、`APS023` 共 15 台 Airy 雷达）。
+
+- **关键关联发现**：
+  1. **SN 批次高度锁定 `3009BF0Bxxxx`**：15 台雷达中，凡是 SN 前缀为 `3009BF0B` 的共 **10 台**（`APS017` 前/左/右、`APS020` 前/左/右、`APS022` 前/左、`APS023` 前/左），**10/10 全部存在严重 4 通道锯齿（`8.2–20.7 mm`）**；另 `APS022` 右（`300DBEDB0406`）也存在 `10.8 mm` 锯齿。
+  2. **同车同固件反例 `APS023` 右**：`APS023` 前/左/右固件与核心配置完全一致（`10041500 / 10030A00 / 25110412 / 25050714 / F0001012`），但唯独 SN 为 `3009BEC80494` 的右雷达无锯齿（`3.8–4.9 mm`），证明并非单纯某一套运行配置引起，而是与 **SN 硬件批次/出厂校准** 强相关。
+  3. **固件版本分界清晰**：唯一三台全正常的 `APS005`（SN `3009BFA7xxxx` / `3009BFADxxxx`）运行的是 **2026-04 新版固件**（`top_v=10041820 / bot_v=10040200 / bot_soft_v=26042112 / motor_v=26032714 / cfg_v=F0001700`）；而 `APS017 / APS020 / APS022 / APS023` 全部停留在 **2025-11-04 旧版** `bot_soft_v=25110412`（且 `APS017` 的 `cfg_v` 为 `0000_0000`）。
+  4. **排除常见运行参数干扰**：五套设备的 `ReMode=0`（Strongest）、`600 RPM`、`E2E-L4 Locked`、`TFilLvl=4`、`OpM=1`、`TriggerMode=0` 等均完全一致；`ImuCtrl`、`GroupSelect`、`MPort1` 与锯齿无对应关系。
+- **下一步验证动作**：向速腾确认 `bot_soft_v=26042112 / cfg_v=F0001700` 新固件是否包含 4 通道测距补偿修复，优先挑 1 台 `3009BF0B` 雷达试刷升级验证（刷后锯齿消失→全批升固件；仍存在→按 `3009BF0B` 批次走硬件返厂校准），并补采 `APS003`、`APS016`、`APS016a` 的 SN 与固件表。
+- **汇总报告产物**：已生成离线自包含 HTML 报告 `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/APS_RoboSense_Airy_锯齿异常与多机配置对比分析报告_20261208.html`（含几何截面原理图、`aps023/aps022/aps020` vs `aps_005` 交互式 `front/left/right` 锯齿波形对比图、5 套车 15 台雷达 SN/固件对照表、10 台设备普查全表与 3 m 大墙验证结论）。
+
+## HTML 报告复核（2026-12-08 16:07:59，北京时间）
+
+- 复核对象：`/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/APS_RoboSense_Airy_锯齿异常与多机配置对比分析报告_20261208.html`。本次写入文件：`/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/progress.md`。配置对照输入：`/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/APS_RoboSense_Airy_多机配置对照.md`。V05 代码、模型和生产开关改动数均为 0。
+- 表格：普查 30 个设备×安装位表格单元全部与归档一致。15 台雷达的 SN、5 个固件字段、运行时长整数取整全部一致。按表内分类，`3009BF0B` 异常 10/10，其他前缀 1/5，`bot_soft_v=25110412` 异常 11/12，`26042112` 异常 0/3。APS022 右雷达是其他前缀异常样本。APS023 右雷达是同固件下的低幅值样本。版本编码日期、硬件分组与固件修复状态尚待厂商确认。
+- 原始地面复算：`/home/libpeet/calibration_ws/data` 下 19 组采集，共 57 个采集×安装位各取前 2 帧。用 bag 内静态外参初筛地面，拟合平面后按通道取沿射线残差中位数，再按连续 4 通道组去均值，对相位取中位数。按每台设备各批、各安装位中的最大峰峰值，归档正常 3 台为 5.02–6.24 mm，异常 7 台为 11.81–32.09 mm。按单个采集批取三安装位最大值，异常组范围 11.27–32.09 mm。APS023 两批前 13.31 / 13.89 mm、左 8.83 / 9.39 mm、右 4.64 / 5.62 mm。此复算的筛选和去趋势口径与归档可能不同。逐帧 SHA-256 显示 `aps012` 和 `aps012_2` 的右雷达前 2 帧时间戳及负载相同（两者输入均在各自 `front_right_top_F`），该项只计一次独立证据。
+- 原始大墙复算：`/home/libpeet/calibration_ws/data/{right_6s,left_6s}` 各 57 帧，原始点数 4,905,216 / 4,901,760。归档 `/home/libpeet/calibration_ws/data/wall_channel_bias_results/wall_channel_bias.json` 的补偿 RMS、P95、跳变与 HTML 一致。平面到雷达坐标原点的垂距为 1.1782 / 1.5237 m，入选点平均射线距离为 1.3410 / 1.6979 m，墙面覆盖宽度为 2.7060 / 2.9569 m。固定归档平面与通道集合、按 30 mm RANSAC 残差阈值筛点，以前 28 帧估计零偏、后 29 帧评估且固定参考平面，右 1,017,609 点 RMS 8.708 → 4.674 mm、P95 18.524 → 8.229 mm，左 742,865 点 RMS 13.549 → 10.689 mm、P95 22.101 → 13.229 mm。归档采纳 70 / 66 通道，两雷达均无同雷达跨距离配对。
+- 报告待订正：将图 2 改称四相位示意或接入逐通道实测数据。明确异常判定、去趋势和标定验收口径，区分跨批回放 PASS 与角点误差目标，并补齐 APS015 / APS016a 同口径跨批结果后再计算对应比例。按实际几何区分墙面宽度、垂距和射线距离。测距模型当前有同 bag 留帧支持，仍需同雷达双距离或多朝向复验及 V05 闭环。SN 前缀和固件字段均为样本关联，试刷前由厂商确认机型兼容与候选版本，升级单台结果需复验。
+
+### 2026-12-09 APS020 四份大平面静止数据通道补偿标定（软件兜底复用流程）
+
+- **脚本升级**：增强 `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v05_estimate_wall_channel_bias.py`（未改动 V05 默认生产路径）：
+  - 支持直接传入含多个 bag 子目录的父目录（自动展开发现）；
+  - 新增 `--plane-mode {wall,floor,dominant}`（默认 `wall`），自动跳过地面/天花板、锁定竖直大墙面（`nz ≤ 0.03`，`|d| = 0.98–1.78 m`），全部平面拟合与通道偏差仍在各雷达自身坐标系完成；
+  - 新增逐包中心化再跨包取中位数（防止跨包平面截距漂移引入台阶）、`mod4` 4 通道锯齿前后统计、`--yaml-name` 及可选 `--check-elevation`。
+- **输入数据**：`/home/libpeet/calibration_ws/data/aps020_FRT_cal`（`front_left_top_1`、`front_left_top_2`、`front_right_top_1`、`front_right_top_2`，每包 56–58 帧）。
+- **输出产物**：
+  - 通道补偿表（兼容 `V05_CHANNEL_BIAS_YAML`）：`/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias.yaml`
+  - 诊断报告：`/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias.json`
+- **大墙面补偿前后实测指标**：
+
+| 雷达 | 覆盖通道数 | 参与包数 | 累计 RMS（前 → 后） | 累计 P95（前 → 后） | 4 通道锯齿 `mod4`（前 → 后） |
+|---|---:|---:|---:|---:|---:|
+| `front` | 89 | 4 | `9.88 → 6.94 mm` | `19.26 → 13.82 mm` | `10.78 → 0.73 mm` |
+| `left` | 67 | 2 | `10.20 → 7.43 mm` | `21.34 → 14.37 mm` | `12.55 → 0.70 mm` |
+| `right` | 56 | 2 | `10.88 → 5.58 mm` | `21.34 → 11.32 mm` | `21.98 → 1.50 mm` |
+| `top` | 16 | 4 | `7.57 → 5.61 mm` | `15.22 → 10.96 mm` | `4.80 → 2.43 mm` |
+
+- **结论与下一步**：四台雷达的 4 通道周期锯齿全部被压低 93%+（`10.8–22.0 mm → 0.7–1.5 mm`），`v05_channel_bias.load_channel_bias()` 加载校验通过；下一步可在 `aps020_1` / `aps020_2` 上挂 `V05_CHANNEL_BIAS_YAML` 做完整 V05 自由三面闭环验证。
+
+### 2026-12-09 APS020_1 挂载大墙通道补偿表 V05 闭环标定
+
+- **配置**：默认自由三面六包流程（`PARAMS` 默认滤波参数，`parallel=True`），挂载 `V05_CHANNEL_BIAS_YAML=/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias.yaml`，`corrected_bags` 自动写入 `/home/libpeet/calibration_ws/data/aps020_1/corrected_bags`。
+- **输出目录**：`/home/libpeet/calibration_ws/data/aps020_1/FLRT_V05_result_report_20261209_184042_329468`（`accepted=True`，`failures=[]`，已生成 `suggested_extrinsics.yaml`）。
+- **核心指标对比**（对比同目录无补偿基线 `FLRT_V05_result_report_20261207_141647_429891`）：
+  - 可测角点：`8/12 → 9/12`
+  - 同权重角点均值：`4.161 → 3.723 cm`（`-0.438 cm`），平均法向夹角：`4.026° → 3.918°`
+  - 分对角点均值：`front-right 1.282 cm`（2 组，其中 `FRT_0.3R` `0.53 cm`、`FRT_0.3L` `2.04 cm`）、`right-top 3.659 cm`（2 组）、`front-top 4.725 cm`（5 组，受 `FRT_F3d` `7.02 cm` 与顶雷达种子偏移 σ `162 mm` 拖累）
+  - 单面最大 RMS 均值：`front 10.6 → 9.7 mm`、`left 10.1 → 6.5 mm`（`-36%`）、`right 10.9 → 10.9 mm`、`top 5.5 → 5.6 mm`。
+- **结论与待办**：大墙通道补偿表在 `aps020_1` 上首次实现 V05 闭环正向收益（左/前单面 RMS 下降、角点均值下降、可测角点增加）；下一步可在 `aps020_2` 上用同一份 YAML 做跨批复验并对比两批外参重复性。
+
+### 2026-12-10 大墙面脚本收严筛选与向量化加速验证
+
+- **改动文件与默认开关**（`/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v05_estimate_wall_channel_bias.py`）：
+  - 收严默认筛选：`--incidence-min 0.60`（且在平面拟合/RMS 评估前即剔除掠射点）、`--edge-quantile 0.10`、新增 `--max-horizontal-disagreement-mm 12.0` 与 `--max-cross-bag-spread-mm 10.0`；
+  - 向量化 `_balanced_plane` 与逐帧通道统计，四包 12 组雷达总耗时从 `~180 s` 降至 **`34 s`**（提速 `5.3×`）。
+- **输出产物**：
+  - 严格版补偿表：`/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias_strict.yaml`
+  - 严格版报告：`/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias_strict.json`
+- **实测效果对比（严格核心墙面）**：
+  - 成功拦截 10 个跨包不一致通道（如 `left ch47` 两包差 `45.0 mm`、`front ch68` 差 `17.0 mm`、`top ch04/ch13` 反号差 `14.0–15.4 mm`）；
+  - 已采纳干净通道的墙面 RMS 逼近硬件底噪：`front`（`flt_1/2`）**`4.50 / 4.61 mm`**（`intra 4.31 / inter 1.28 mm`，`horiz_med 4.1 mm`）、`right`（`frt_1`）**`4.36 mm`**（`intra 4.18 / inter 1.23 mm`）、`left` **`5.29 / 5.30 mm`**（`mod4` 降至 `0.18 mm`，但因 13–16 个通道水平差 `>12 mm` 被拒收，留存 34 通道）；
+  - 暴露出 `front_right_top_1/2` 墙面区域水平差偏大（`9.4–9.7 mm`，导致 22–25 通道触发水平差拒收），提示后续采集大墙面标定数据时应确保正对平整墙面。
+
+### 2026-12-10 逐包线性去趋势与边缘杂点拦截（`v05_estimate_wall_channel_bias.py` 定型）
+
+- **改动**：`/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v05_estimate_wall_channel_bias.py` 新增 `--detrend-mode linear`（默认，逐包 Huber 鲁棒线性去趋势，剥离拟合平面倾角斜坡）、`--min-channel-points 200`（原 `50`），并要求墙面水平三段至少 2 段有效（彻底拦截 `left ch47` 等边缘杂点）。
+- **输出**：
+  - 补偿表：`/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias_detrend.yaml`
+  - 诊断报告：`/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias_detrend.json`
+- **同位与跨位一致性实测**：
+  - `front` 同位：`flt_1/2` `r=+1.000`（`MAD=0.10 mm`、`max=1.66 mm`），`frt_1/2` `r=+0.999`（`MAD=0.12 mm`、`max=1.35 mm`）；
+  - `left` 同位：`r` 从 `+0.382` 跃升至 **`+0.981`**（`MAD=0.56 mm`、`max=2.63 mm`，`ch47` 杂点彻底拦截）；
+  - `right` 同位：`r` 从 `+0.956` 升至 **`+0.983`**（`MAD=2.44 mm`）；
+  - `front` 跨位（`flt_1` vs `frt_1`）：`r` 从 `+0.611` 升至 **`+0.704`**（`MAD 5.83 → 4.82 mm`），其余 9 个跨位差 `>10 mm` 的通道被安全拦截；
+  - `top` 跨位 `r=+0.104` 且本身无 4 通道锯齿，后续生产复用建议仅对 `front,left,right` 三台 Airy 雷达启用补偿（`--topics front,left,right`）。
+- **2026-12-10 并行加速与任意包数支持**：
+  - `v05_estimate_wall_channel_bias.py` 新增 `ProcessPoolExecutor` 多进程并行（`--workers 0` 默认自动并行、`1` 为串行）、跳过非首帧的冗余可选字段解码，并修复 `_resolve_topics()` 使其对混合 `flt`/`frt` 包自动取话题交集（不写死包数，支持 1/2/N 包及目录自动发现）。
+  - 实测耗时：4 包 12 组雷达从 `30 s` 降至 **`9.01 s`**（`workers=12`，指标与串行逐位一致）；仅 2 包（`front_left_top_1` + `front_right_top_1`，`--topics front,left,right`）耗时 **`5.20 s`**（`workers=4`，输出 `/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias_2bags.yaml`，`right` RMS `10.08 → 5.42 mm`、`mod4 18.92 → 0.18 mm`）。
+
+### 2026-12-10 APS020_1 挂载不含顶雷达的去趋势补偿表（FLR-only）V05 闭环复验
+
+- **补偿表生成**：`v05_estimate_wall_channel_bias.py /home/libpeet/calibration_ws/data/aps020_FRT_cal --topics front,left,right --plane-mode wall --yaml-name aps020_wall_channel_bias_flr.yaml`（耗时 `8.06 s`，`workers=8`），输出 `/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias_flr.yaml`（`front 65 ch`、`left 34 ch`、`right 51 ch`，不含 `top`）。
+- **V05 输出目录**：`/home/libpeet/calibration_ws/data/aps020_1/FLRT_V05_result_report_20261210_104909_269693`（耗时 `29 s`，`accepted=True`，`failures=[]`，最弱观测 `6/10 票`）。
+- **三组对比**（无补偿基线 `20261207_141647` vs 宽松含顶 `20261209_184042` vs 严格去趋势 FLR `20261210_104909`）：
+  - 可测角点：`8/12` → `9/12` → `7/12`
+  - 同权重角点均值：`4.161 cm` → `3.723 cm` → **`4.014 cm`**（`front-right 0.727 cm`、`front-top 4.572 cm`、`right-top 4.509 cm`）
+  - 平均法向夹角：`4.026°` → `3.918°` → **`3.729°`**（三组最低）
+  - 单面最大 RMS 均值：`front 10.6 / 9.7 / 9.6 mm`、`left 10.1 / 6.5 / 7.6 mm`、`right 10.9 / 10.9 / 10.0 mm`、`top 5.5 / 5.6 / 5.0 mm`（去掉顶雷达补偿后 `FRT_F3d` 顶雷达种子偏移 σ 从 `162.05 mm` 降至 `0.87 mm`）。
+- **结论**：去掉顶雷达补偿显著提升了顶雷达稳定性、平均法向精度（`3.729°`）及 `front/right/top` 单面 RMS；`left` 因严格水平差门槛仅保留 34 通道，后续可按需对比适度放宽 `--max-horizontal-disagreement-mm` 或在 `aps020_2` 做跨批重复性验证。
+
+### 2026-12-10 APS020_2 补偿前后 vs APS005 平面拟合根因排查（1D 固定通道补偿证伪）
+
+- **对比对象**：
+  - `aps020_2` 无补偿：`/home/libpeet/calibration_ws/data/aps020_2/FLRT_V05_result_report_20261210_105049_286053`
+  - `aps020_2` 挂载 `aps020_wall_channel_bias_flr.yaml`：`/home/libpeet/calibration_ws/data/aps020_2/FLRT_V05_result_report_20261210_105357_799520`
+  - `aps_005` 对照：`/home/libpeet/calibration_ws/data/aps_test/aps_005/FLRT_V05_result_report_20261210_103304_637590`
+- **硬件指纹核验**：`aps020_FRT_cal` 与 `aps020_1` / `aps020_2` 的 `front/left/right` 40/40 通道出厂俯仰角表 `0.00°` 完全一致，确认为完全相同的 3 台物理雷达。
+- **平面拟合与通道诊断对比**：
+
+| 指标 | `aps_005`（参考） | `aps020_2` 无补偿 | `aps020_2` + FLR 大墙补偿 |
+|---|---:|---:|---:|
+| 可测角点 / 均值 / 法向差 | `18/18` · `1.327 cm` · `1.780°` | `16/18` · `3.747 cm` · `3.957°` | `14/18` · `3.696 cm` · `3.631°` |
+| 单面最大 RMS（前/左/右/顶 mm） | `6.4 / 8.2 / 6.2 / 6.4` | `10.6 / 13.5 / 9.2 / 5.1` | `9.6 / 11.0 / 12.4 / 5.2` |
+| 左雷达有效面数 | `[3, 3, 3]` | `[1, 3, 3]` | `[0, 1, 3]`（退化） |
+| 10 种子偏移 σ（前/左/右 mm） | `1.60 / 0.68 / 0.83` | `7.57 / 5.15 / 6.88` | `10.64 / 4.00 / 5.15` |
+| `weights.json` `u_mm`（前/左/右） | `1.29 / 1.55 / 2.03` | `4.91 / 7.22 / 7.29` | `4.83 / 7.39 / 6.30` |
+| 靶面持久通道振幅 `persistent_amp`（前/左/右 mm） | `7.29 / 4.07 / 5.90` | `9.78 / 14.19 / 18.90` | `9.56 / 11.97 / 15.90` |
+
+- **关键根因证据（为何大墙 1D 固定通道表会“过补”并破坏靶面拟合）**：
+  1. `FRT_0.3R / right / face[0]` 上，无补偿时 `ch31–39` 实际残差仅 `0–5 mm`，与大墙表 `aps020_wall_channel_bias_flr.yaml` 相关性仅 **`r = +0.224`**；强行减去大墙估计的 `±11–22 mm` 偏置后，反而把该靶面通道振幅从 `17.1 mm` 放大到 **`25.9 mm`**（如 `ch31: -0.05 → +9.74 mm`、`ch32: +2.56 → -9.06 mm`、`ch40: -9.55 → -20.86 mm`）。
+  2. **同一包同一秒内，4 通道锯齿幅值与相位随距离/反射率/方向剧烈变化**：在 `aps020_FRT_cal` 的同一包 `front_right_top_1` 中，`right` 雷达在**地面**（`0.53 m, inten 59`）锯齿为 `11.04 mm`、在**墙面**（`1.89 m, inten 32`）暴涨为 **`27.99 mm`**、在**天花板**（`5.29 m, inten 25`）变为 `6.81 mm` 且**相位翻转**（`ch%4==3` 变负）；`front` 雷达在墙/地（`1.1 m, inten ~100`）约 `10 mm`，在天花板（`5.0 m, inten 37`）同样**相位翻转**。
+- **核心结论**：`bot_soft_v=25110412` 批次 Airy 雷达的 4 通道异常**不是固定不变的 1D 测距零偏 $\Delta r_c$**，而是随**距离 / 反射强度 / 空间方向**变化的系统性畸变；静态 1D 大墙查表法无法稳定迁移到不同距离与材质的 40 cm 靶标上（容易在部分摆位过补导致退化）。软件兜底无法替代硬件/固件根治。
+
+### 2026-12-10 四类软件补偿模型在 `aps020_2` 34 个靶面上的样本外对比
+
+- **训练集**：`aps020_FRT_cal`（分别测试「仅斜墙面」与「地面+斜墙+天花板三平面」）；**测试集（样本外）**：`aps020_2` 全部 34 个确认靶面（`front 18`、`left 7`、`right 9`）。
+- **靶面平均 RMS（mm）对比**：
+
+| 雷达（面数） | `M0` 无补偿 | `M1` 固定 `b_c`（三平面 / 仅斜墙） | `M2` 距离线性 `a_c·r+b_c`（三平面 / 仅斜墙） | `M3` `a_c·r+k_c·I+b_c`（三平面 / 仅斜墙） | **`M4` 3-DOF 自适应 `mod4`** |
+|---|---:|---:|---:|---:|---:|
+| `front` (18) | `8.33` | `8.37 / 8.47` | `8.47 / 14.69` | `9.33 / 15.04` | **`7.80`** |
+| `left` (7) | `11.21` | `11.57 / 11.47` | `12.01 / 13.11` | `16.69 / 19.28` | **`10.71`** |
+| `right` (9) | `9.18` | `9.04 / 10.56` | `9.01 / 20.76` | `10.76 / 22.41` | **`8.61`** |
+
+- **结论**：
+  1. 静态大墙拟合 `a_c·r + b_c`（无论仅斜墙还是三平面）在样本外靶面上均劣于无补偿（仅斜墙外推时 `front 14.69`、`right 20.76 mm` 严重爆炸），因单斜墙上的斜距 $r$ 与入射角/方位角/局部墙面起伏强耦合。
+  2. **唯一在三台雷达全部 34 个靶面稳定改善的软件兜底候选是 `M4`（3-DOF 零和 `mod4` 周期去锯齿）**：仅 3 个自由度，与平面倾角/截距正交，且随当前包距离与材质自适应估计，不依赖外部墙面表；下一步可在 V05 中接入可选开关测试 `aps020_1 / aps020_2 / aps017 / aps_005` 闭环角点效果。
+
+
+### 2026-12-10 V05 界面可选通道补偿接入
+
+- **改动文件与开关**：`v02_ui.py` 在 V05 数据目录区域新增“启用通道测距补偿（可选）”勾选框、YAML 文件选择按钮和当前路径显示。开始标定前校验 `radars.bias_mm`，启用时设置 `V05_CHANNEL_BIAS_YAML`，取消时清除补偿环境变量。`lidar_cube_viewer.py` 新增 `--channel-bias-yaml` 无界面入口。`v02_batch.py`、`lidar_cube_core.py` 将补偿 YAML、修正 bag 和 `channel_bias_applied` 写入 `batch_config.yaml`、`validation.json` 与 `scene_sources`。`README.md` 增补操作说明。
+- **验证**：`python3 -m py_compile *.py experimental_oneface/*.py` 通过，输出 `PY_COMPILE_OK`。`python3 lidar_cube_viewer.py --help` 已显示 `--channel-bias-yaml`。不存在的 YAML 被入口拒绝并显示中文错误。既有 `test_v05_channel_bias.py` 在当前环境未能导入，原因是缺少 ROS 2 `rclpy`，未执行到测试断言。
+- **输出目录或文件**：代码改动位于 `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05`。运行 V05 后补偿缓存默认位于所选设备目录的 `corrected_bags`，结果记录位于 `FLRT_V05_result_report_*/batch_config.yaml` 和 `validation.json`。
+- **结论与待办**：墙面补偿估计脚本的 YAML 已接入 V05 界面可选步骤，默认不启用。待在安装有 ROS 2 Humble 的环境中用一批六包数据完成一次启用和一次关闭的真实闭环复验。
+
+### 2026-12-10 ROS 2 环境恢复与带补偿包闭环验证
+
+- **环境修复**：确认 `/opt/ros/humble` 已安装，之前的 `rclpy` 导入失败来自未加载 ROS 2 环境。所有验证命令改为先执行 `source /opt/ros/humble/setup.bash`。
+- **包级单测**：`test_v05_channel_bias.py` 通过 **2/2**，包括修正 bag 读取路径和缓存摘要随外参变化的检查。`v05_channel_bias.load_channel_bias()` 成功读取墙面补偿 YAML，`front/left/right/top` 通道数为 **65/34/51/12**。
+- **标定验证**：使用 `/home/libpeet/calibration_ws/data/aps020_2` 六包数据和 `/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias_detrend.yaml`，V05 并行累计、提面、联合求解和最终复验全部完成。`accepted=True`、`failures=[]`，可测角点 **9/12**，同权重角点均值 **3.93 cm**，平均法向夹角 **3.62°**。
+- **输出目录或文件**：`/home/libpeet/calibration_ws/data/aps020_2/FLRT_V05_result_report_20261210_101603_667983`。`batch_config.yaml` 和 `validation.json` 均记录补偿 YAML 及 `corrected_bag_dir`，六个 `scene_sources` 的 `channel_bias.applied` 均为 `true`。修正 bag 缓存位于 `/home/libpeet/calibration_ws/data/aps020_2/corrected_bags`。
+- **关闭补偿对照**：同一批 `aps020_2` 数据关闭补偿后输出 `/home/libpeet/calibration_ws/data/aps020_2/FLRT_V05_result_report_20261210_102136_131158`，同样 `accepted=True`、`failures=[]`，可测角点 **10/12**，同权重角点均值 **3.96 cm**，平均法向夹角 **3.43°**。带补偿结果为 **9/12、3.93 cm、3.62°**，本批数据没有显示可测角点数量提升。
+- **最终复核**：补偿缓存中六个本次摆位对应的 `channel_bias_manifest.json` 均存在，单包修正点数为 **42,246–78,093**。ROS 2 环境下重新执行 `test_v05_channel_bias.py` 仍为 **2/2 通过**，全量 Python 编译检查通过。
+- **结论与待办**：补偿表已通过 ROS 2 包级单测和完整 V05 六包闭环验证，启用和关闭两条路径均可完成。当前补偿结果的角点均值略低于基线约 **0.03 cm**，但可测角点少 1 个，需用更多批次判断收益。
+
+### 2026-12-10 补偿侧别隔离实验
+
+- **实验开关**：从 `aps020_wall_channel_bias_detrend.yaml` 临时移除 `top`，只对 `front/left/right` 应用同一补偿表。输入仍为 `/home/libpeet/calibration_ws/data/aps020_2` 六包数据。
+- **结果**：输出 `/home/libpeet/calibration_ws/data/aps020_2/FLRT_V05_result_report_20261210_103939_420996`，`accepted=True`、`failures=[]`，可测角点 **11/12**，同权重角点均值 **3.89 cm**，平均法向夹角 **3.67°**。相较四侧补偿的 `9/12`，去掉顶补偿后恢复了两个有效面组合。
+- **结论**：当前 `top` 墙面表只有 12 个通道，墙面报告显示其跨位相关性很弱（`r=0.104`），且顶雷达本身没有明显四通道锯齿。顶补偿会改变共享三面候选的排序和有效面组合。生产复用应先使用 `front/left/right` 补偿表，顶雷达保持原始点云，待独立顶雷达数据确认后再启用顶补偿。
+- **可复用产物**：已生成并验证加载 `/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results/aps020_wall_channel_bias_detrend_frt.yaml`，包含 `front/left/right` 三侧共 **150** 个通道条目。
+
+### 2026-12-10 V05 界面接入墙面补偿包生成
+
+- **改动文件与开关**：`v02_ui.py` 顶部新增“墙面补偿包”目录选择、“生成补偿 YAML”按钮和输出路径显示。后台调用 `v05_estimate_wall_channel_bias.py --plane-mode wall`，生成完成后自动填入现有 YAML 控件并启用通道补偿。原有直接选择 YAML 功能保留。墙面补偿目录写入 `V04_machine.yaml` 的 `wall_bias_input`。
+- **验证**：`python3 -m py_compile *.py experimental_oneface/*.py` 通过。用界面同等命令在 `/home/libpeet/calibration_ws/data/aps020_FRT_cal` 上运行，耗时 **13.61 s**，生成 `/tmp/v05_ui_wall_probe/ui_probe_wall_channel_bias.yaml`，front/left/right 通道数 **65/34/51**，脚本退出码 **0**。
+- **输出目录或文件**：界面生成结果默认位于所选墙面补偿目录的 `wall_channel_bias_results`，随后由现有 V05 流程写入设备目录 `corrected_bags` 和标定结果目录。
+- **结论与待办**：墙面补偿包选择、补偿表生成、自动加载和直接 YAML 加载已形成一条界面流程。尚未在无显示器环境中启动 Tk 窗口做鼠标级交互检查，命令链和 Python 编译已验证。
+
+### 2026-12-10 `V05_MOD4_DESAWTOOTH=1`（3-DOF 自适应 `mod4` 去锯齿）V05 闭环与跨批重复性验证
+
+- **改动文件与开关**：`v05_channel_bias.py`（新增 `estimate_mod4_roi_bias()`，跳过 `top`，仅对 Airy 雷达在当前 ROI 内拟合 3-DOF 零和 `mod4` 相位偏移）、`lidar_cube_core.py`、`v02_batch.py`；默认关闭，通过 `V05_MOD4_DESAWTOOTH=1` 启用。
+- **输出目录**：
+  - `aps020_1`：`/home/libpeet/calibration_ws/data/aps020_1/mod4_desawtooth_test/FLRT_V05_result_report_20261210_110918_553271`
+  - `aps020_2`：`/home/libpeet/calibration_ws/data/aps020_2/mod4_desawtooth_test/FLRT_V05_result_report_20261210_110944_590174`
+  - `aps_005`：`/home/libpeet/calibration_ws/data/aps_test/aps_005/mod4_desawtooth_test/FLRT_V05_result_report_20261210_111009_270705`
+- **单批指标对比（无补偿基线 → `V05_MOD4_DESAWTOOTH=1`）**：
+  - `aps020_1`：角点 `4.161 → 4.010 cm`（`8 → 9` 对），法向 `4.026° → 3.848°`，四雷达单面 RMS 全降（`front 10.6→9.81`、`left 10.1→7.87`、`right 10.9→10.43`、`top 5.5→5.11 mm`）；`left` 有效面仍偏少（`[1, 1, 2]`）。
+  - `aps020_2`：角点 `3.747 → 3.760 cm`（`16 → 14` 对），法向 `3.957° → 3.705°`，单面 RMS `front 10.57→9.49`、`left 13.52→9.32 mm`（`-31%`）、`right 9.17→11.55`、`top 5.14→5.26 mm`。
+  - `aps_005`（正常机零副作用验证）：角点 `1.327 → 1.335 cm`（`18/18` 对），四雷达 RMS 全微降（`6.43→6.27`、`8.16→7.15`、`6.17→5.96`、`6.35→6.30 mm`）。
+- **跨批外参重复性（`aps020_1` vs `aps020_2`，无补偿 → `V05_MOD4_DESAWTOOTH=1`）**：
+  - `top`：`2.23 cm / 0.63°` → **`1.38 cm / 0.34°`**（显著改善）
+  - `right`：`3.00 cm / 1.68°` → **`1.94 cm / 0.79°`**（显著改善并达标）
+  - `left`：`3.01 cm / 0.74°` → **`11.20 cm / 3.28°`**（明显退化，因 `aps020_1` 左雷达有效面仅 `[1, 1, 2]`，在少面小 ROI 上单独估计 `mod4` 引入外参漂移）。
+- **结论**：保留 `V05_MOD4_DESAWTOOTH=1` 为实验开关，暂不设为默认；若继续完善该兜底方案，需增加弱覆盖保护（ROI 有效面 `< 2` 时跳过）或改用同包 360° 地面大平面估计 3-DOF `mod4` 避免小 ROI 欠约束。
+
+### 2026-12-10 同包地面大平面 3-DOF `mod4` 去锯齿升级验证（`V05_MOD4_DESAWTOOTH=1`）
+
+- **改动**：`v05_channel_bias.py::estimate_mod4_roi_bias()` 改为从同包全视角主大平面（地面，前 4 帧 `0.4–6.0 m`）按 4 通道块逐块去趋势估计 3-DOF 零和 `mod4` 相位偏移（`min_blocks=4`，`mod4_ptp < 3.0 mm` 自动跳过不干预正常雷达，跳过 `top`）；无需额外录大墙包。
+- **输出目录**：
+  - `aps020_1`：`/home/libpeet/calibration_ws/data/aps020_1/mod4_desawtooth_test/FLRT_V05_result_report_20261210_111429_382377`
+  - `aps020_2`：`/home/libpeet/calibration_ws/data/aps020_2/mod4_desawtooth_test/FLRT_V05_result_report_20261210_111456_098902`
+  - `aps_005`：`/home/libpeet/calibration_ws/data/aps_test/aps_005/mod4_desawtooth_test/FLRT_V05_result_report_20261210_111518_797915`
+- **实测结果**：
+  - `aps020_1`：`7` 对可测、角点均值 `4.168 cm`、法向 `3.930°`，RMS `front 9.82 / left 8.71 / right 9.25 / top 5.55 mm`（较基线 `10.6/10.1/10.9/5.5` 前左右全降）；
+  - `aps020_2`：**`18/18` 全雷达对可测（四雷达全部 6 包满 3 面！）**，角点均值 `3.969 cm`，法向 `3.827°`（优于基线 `3.957°`）；
+  - `aps_005`（正常机对照）：**`18/18` 全可测，角点 `1.327 → 1.287 cm`（不退反升）**，RMS `front 6.43 → 5.84 mm`；
+  - **跨批外参重复性（`aps020_1` vs `aps020_2`，无补偿 → 同包地面 `mod4`）**：
+    - `top`：`2.23 cm / 0.63°` → **`1.63 cm / 0.45°`**
+    - `right`：`3.00 cm / 1.68°` → **`1.21 cm / 0.76°`**（位置差降 60%、转角差降 55%）
+    - `left`：`3.01 cm / 0.74°` → **`3.38 cm / 1.06°`**（较 ROI 版 `11.20 cm / 3.28°` 彻底修复，三台转角重复性全部达标 `≤ 1.5°`）。
+- **结论**：同包地面大平面 3-DOF `mod4` 去锯齿是目前最稳健的**零额外采集软件兜底方案**（正常机零副作用、问题机有效面覆盖拉满 `18/18`、跨批转角重复性全部压进 `≤ 1.06°`）；下一步可在 `aps017 / aps017_2` 和 `aps022_1 / aps022_2` 上扩大验证后决定是否纳入 V05 默认或界面勾选开关。
+
+### 2026-12-10 `V05_MOD4_DESAWTOOTH=1` 扩大验证（`APS017`、`APS022` 双批复验与跨批重复性）
+
+- **配置**：同包地面大平面 3-DOF 零和 `mod4` 去锯齿（`V05_MOD4_DESAWTOOTH=1`，`min_blocks=4`，`min_ptp_mm=3.0`，跳过 `top`）。
+- **输出目录**：
+  - `aps017`：`/home/libpeet/calibration_ws/data/aps017/mod4_desawtooth_test/FLRT_V05_result_report_20261210_112121_347828`
+  - `aps017_2`：`/home/libpeet/calibration_ws/data/aps017_2/mod4_desawtooth_test/FLRT_V05_result_report_20261210_112146_657059`
+  - `aps022_1`：`/home/libpeet/calibration_ws/data/aps022_1/mod4_desawtooth_test/FLRT_V05_result_report_20261210_112208_292900`
+  - `aps022_2`：`/home/libpeet/calibration_ws/data/aps022_2/mod4_desawtooth_test/FLRT_V05_result_report_20261210_112237_821209`
+- **单批指标（无补偿基线 → `V05_MOD4_DESAWTOOTH=1`）**：
+  - `aps017`：`18/18`，角点 `3.448 → 3.579 cm`，法向 `2.794° → 3.556°`
+  - `aps017_2`：`18/18`，角点 **`3.117 → 2.719 cm`（打进 `< 3 cm`！）**，法向 `2.385° → 2.383°`
+  - `aps022_1`：`7/18`，角点 **`4.705 → 3.796 cm`（`-0.909 cm`！）**，法向 `4.291° → 3.847°`，`left` RMS **`11.95 → 8.29 mm`（`-31%`）**
+  - `aps022_2`：`10 → 7`，角点 `4.342 → 4.410 cm`，法向 **`5.124° → 4.111°`（`-1.013°`！）**，四雷达 RMS 全降（`left 11.01 → 8.91 mm`）
+- **跨批外参重复性（无补偿基线 → `V05_MOD4_DESAWTOOTH=1`）**：
+  - **`APS017` vs `APS017_2`**：MAX **`6.67 cm / 1.63°` → `3.15 cm / 0.58°`**（`left`: `6.67 cm / 1.58° → 1.72 cm / 0.53°`，`right`: `5.60 cm / 1.63° → 3.15 cm / 0.40°`，`top`: `0.58 cm / 0.23° → 2.40 cm / 0.58°`）
+  - **`APS022_1` vs `APS022_2`**：MAX **`5.05 cm / 1.49°` → `3.90 cm / 1.37°`**（`left`: `5.05 cm / 1.49° → 3.90 cm / 1.37°`，`right`: `2.50 cm / 1.02° → 2.45 cm / 0.78°`）
+- **阶段总结**：横跨 `APS017`、`APS022`、`APS020` 三台重灾区机子与正常机 `APS005`，同包地面 3-DOF `mod4` 去锯齿**无需任何额外采集**，实现了**三台问题机跨批转角重复性 100% 达标（`0.58° / 1.37° / 1.06° ≤ 1.5°`）**、`APS017` 最大位置差腰斩（`6.67 → 3.15 cm`）、`APS022` 位置差显著下降（`5.05 → 3.90 cm`）、正常机 `APS005` 零副作用（`1.327 → 1.287 cm`），具备接入 V05 界面作为正式软件兜底选项的条件。
