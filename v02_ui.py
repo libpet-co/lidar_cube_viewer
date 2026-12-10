@@ -4,6 +4,7 @@ from pathlib import Path
 from itertools import combinations
 from queue import Empty, Queue
 from threading import Event, Thread
+import os
 import subprocess
 import tkinter as tk
 from tkinter import filedialog, ttk
@@ -72,6 +73,13 @@ class BatchViewer:
         bottom=ttk.Frame(self.roi,padding=8);bottom.pack(fill='x');self.start_button=ttk.Button(bottom,text='确认全部并开始标定',command=self.start);self.start_button.pack(side='left')
         for title,item in [('打开结果目录',''),('打开最终外参','suggested_extrinsics.yaml')]:
             ttk.Button(bottom,text=title,command=lambda item=item:self.open_output(item)).pack(side='left',padx=4)
+        self.mod4_desawtooth = tk.BooleanVar(value=os.environ.get('V05_MOD4_DESAWTOOTH', '1') != '0')
+        self.mod4_check = ttk.Checkbutton(
+            bottom,
+            text='4 通道锯齿地面补偿（默认开启）',
+            variable=self.mod4_desawtooth,
+        )
+        self.mod4_check.pack(side='left', padx=(14, 4))
         self.status=tk.StringVar(value='等待选择数据目录');ttk.Label(self.roi,textvariable=self.status,wraplength=1050).pack(anchor='w',padx=10,pady=5)
         ttk.Label(self.roi,textvariable=self.vote_status).pack(anchor='w',padx=10)
         self.results = Results(self.roi)
@@ -132,6 +140,7 @@ class BatchViewer:
             pending = self.pending_slots()
             text = f'检查待确认摆位（{len(pending)} 个）' if pending else '确认全部并开始标定'
         self.start_button.configure(text=text, state='disabled' if self.busy or self.parent is None else 'normal')
+        self.mod4_check.configure(state='disabled' if self.busy else 'normal')
 
     def refresh(self):
         self.update_start_button()
@@ -349,10 +358,31 @@ class BatchViewer:
         self.output=None;self.busy=True
         self.update_start_button()
         self.vote_status.set('')
-        self.report('六个 ROI 已保存，开始十种子联合标定')
+        use_mod4 = bool(self.mod4_desawtooth.get())
+        self.report('六个 ROI 已保存，开始十种子联合标定' + (
+            '（已开启 4 通道锯齿地面补偿）' if use_mod4 else '（未开启 4 通道锯齿补偿）'))
         def work():
-            try:self.events.put(('done',calibrate(previews,params,self.parent,lambda m:self.events.put(('progress',m)),self.stop.is_set,on_result=lambda kind, payload:self.events.put((kind,payload)),parallel=self.parallel)))
+            old_mod4 = os.environ.get('V05_MOD4_DESAWTOOTH')
+            old_corr = os.environ.get('V05_CORRECTED_BAG_DIR')
+            try:
+                if use_mod4:
+                    os.environ['V05_MOD4_DESAWTOOTH'] = '1'
+                    os.environ['V05_CORRECTED_BAG_DIR'] = str(Path(self.parent).resolve() / 'corrected_bags')
+                else:
+                    os.environ.pop('V05_MOD4_DESAWTOOTH', None)
+                    if not os.environ.get('V05_CHANNEL_BIAS_YAML'):
+                        os.environ.pop('V05_CORRECTED_BAG_DIR', None)
+                self.events.put(('done',calibrate(previews,params,self.parent,lambda m:self.events.put(('progress',m)),self.stop.is_set,on_result=lambda kind, payload:self.events.put((kind,payload)),parallel=self.parallel)))
             except Exception as exc:self.events.put(('error',str(exc)))
+            finally:
+                if old_mod4 is None:
+                    os.environ.pop('V05_MOD4_DESAWTOOTH', None)
+                else:
+                    os.environ['V05_MOD4_DESAWTOOTH'] = old_mod4
+                if old_corr is None:
+                    os.environ.pop('V05_CORRECTED_BAG_DIR', None)
+                else:
+                    os.environ['V05_CORRECTED_BAG_DIR'] = old_corr
         Thread(target=work,daemon=True).start()
 
     def open_output(self,item):

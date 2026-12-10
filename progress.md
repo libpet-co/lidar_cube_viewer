@@ -616,3 +616,12 @@ RANSAC 和覆盖：
   - `APS022_1` vs `APS022_2`：`4.91 cm / 2.28°`（地面 `=1` 为 **`3.90 cm / 1.37°`**）
   - `aps_005`：`1.309 cm`（`18/18`）。
 - **结论与代码状态**：`scaled` 全部 4 个变体（`s∈[1,3]`、`s∈[0,3]`、`s∈[0,1]+0.1mm`、`lock_front`）均不如纯地面全量 `V05_MOD4_DESAWTOOTH=1` 稳健；已将 `v05_channel_bias.py`、`v02_batch.py`、`lidar_cube_core.py` 回退至干净的 `54de8df`（仅保留验证胜出的 `V05_MOD4_DESAWTOOTH=1`），`py_compile` 通过。正式定型软件兜底方案为 **`V05_MOD4_DESAWTOOTH=1`**。
+
+### 2026-12-10 13:06 将 `V05_MOD4_DESAWTOOTH=1` 接入 V05 界面（默认开启、按需关闭）
+
+- **改动文件与开关**：`/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v02_ui.py`
+  - 在底部操作栏（“确认全部并开始标定”按钮右侧）新增勾选框 **“4 通道锯齿地面补偿（默认开启）”**（`self.mod4_desawtooth`，默认 `True`，若启动环境显式传 `V05_MOD4_DESAWTOOTH=0` 则默认关闭）；
+  - 标定运行期间自动禁用勾选框，避免中途切换；
+  - 启动 `calibrate()` 前按勾选状态动态设置/清除 `V05_MOD4_DESAWTOOTH=1` 与当前设备目录的 `V05_CORRECTED_BAG_DIR=<parent>/corrected_bags`（切换多台机子时不串目录），并在 `finally` 中恢复原环境变量；状态栏同步提示当前是否开启补偿。
+- **验证**：`python3 -m py_compile *.py` 通过（`PY_COMPILE_OK`），ROS 2 环境下 `test_v05_channel_bias.py` 通过 **2/2**，`lidar_cube_viewer.py --help` 正常。
+- **结论**：同包地面大平面 3-DOF `mod4` 软件兜底方案已正式接入 V05 界面并默认启用；未改动命令行/库调用者的底层默认行为（非 UI 调用仍通过 `V05_MOD4_DESAWTOOTH=1` 控制）。
