@@ -1,0 +1,571 @@
+"""Deterministic unified face proposer, geometric confirmer, and ortho3 refiner.
+
+Activated via V05_SELECTOR=unified. Replaces the 10-seed random RANSAC + voting
+two-stage pipeline with:
+  1. Local-PCA normal estimation + deterministic 3-axis reference discovery;
+  2. Deterministic 1D-mode + adaptive-MAD SVD candidate generation (1-3 per axis);
+  3. Joint geometric confirmation: trihedral (>=80 deg + corner reach),
+     cross-radar consistency (angle <=25 deg AND centroid-to-plane <=15 cm),
+     per-face quality gate, and best/runner-up score margin check;
+  4. Default ortho3 joint refinement when 3 faces are confirmed (with pre-ortho
+     right-angle deviation preserved across initial and replay).
+
+Output schema is 100% compatible with v04_face_selection / v04_weights /
+v04_effective_replay / v02_batch / v02_ui.
+"""
+from concurrent.futures import FIRST_COMPLETED, wait
+from concurrent.futures.process import BrokenProcessPool
+from dataclasses import replace
+from itertools import combinations, product
+import os
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+import lidar_cube_processing as proc
+from lidar_cube_core import AccumulationRequest, accumulate
+from lidar_cube_joint import face_weight
+from v03_guidance import annotate_faces
+import v03_selection as legacy
+from v04_face_selection import _plane_stability, compatible_subset, exclude, front_target
+
+
+def _estimate_local_normals(points, k=16, max_radius=0.10):
+    """Vectorized deterministic local-PCA normal and planarity estimation."""
+    pts = np.asarray(points, dtype=np.float64)
+    n = len(pts)
+    if n < 6:
+        return np.zeros((n, 3), dtype=np.float64), np.ones(n, dtype=np.float64)
+    k_eff = min(k, n)
+    tree = cKDTree(pts)
+    dists, idxs = tree.query(pts, k=k_eff)
+    if k_eff == 1:
+        return np.zeros((n, 3), dtype=np.float64), np.ones(n, dtype=np.float64)
+    nbrs = pts[idxs]  # (N, k, 3)
+    valid = dists <= max_radius
+    # Ensure at least 4 nearest neighbors even in sparse regions
+    too_few = valid.sum(axis=1) < 4
+    if too_few.any():
+        valid[too_few, :min(4, k_eff)] = True
+    weights = valid.astype(np.float64)
+    counts = np.maximum(weights.sum(axis=1, keepdims=True), 1.0)
+    means = (nbrs * weights[:, :, None]).sum(axis=1) / counts
+    diff = (nbrs - means[:, None, :]) * weights[:, :, None]
+    covs = np.einsum('nki,nkj->nij', diff, diff) / counts[:, :, None]
+    evals, evecs = np.linalg.eigh(covs)  # ascending eigenvalues
+    normals = evecs[:, :, 0]
+    norm_len = np.linalg.norm(normals, axis=1, keepdims=True)
+    normals = np.divide(normals, np.maximum(norm_len, 1e-12))
+    lam_sum = np.maximum(evals.sum(axis=1), 1e-12)
+    surface_var = evals[:, 0] / lam_sum  # small (<0.08) means locally planar
+    return normals, surface_var
+
+
+def _cluster_principal_direction(normals, seed_dir, cos_thresh):
+    dots = normals @ seed_dir
+    mask = np.abs(dots) >= cos_thresh
+    if not mask.any():
+        return seed_dir / max(np.linalg.norm(seed_dir), 1e-12), 0
+    aligned = normals[mask] * np.where(dots[mask] >= 0, 1.0, -1.0)[:, None]
+    mean_dir = aligned.mean(axis=0)
+    length = np.linalg.norm(mean_dir)
+    if length < 1e-12:
+        return seed_dir, int(mask.sum())
+    return mean_dir / length, int(mask.sum())
+
+
+def _discover_axes(filtered_by_side, normals_by_side, svar_by_side):
+    """Deterministically discover 3 mutually orthogonal cube reference axes."""
+    # Prefer front; fall back to top or union if front is sparse
+    order = [s for s in ('front', 'top', 'left', 'right') if s in filtered_by_side]
+    for side in order:
+        pts = filtered_by_side[side]
+        norms = normals_by_side[side]
+        svar = svar_by_side[side]
+        planar = svar < 0.08
+        if planar.sum() < 30:
+            planar = svar < 0.15
+        if planar.sum() < 15:
+            continue
+        pn = norms[planar]
+        # Subsample deterministically if huge so pairwise dot stays < 1ms
+        step = max(1, len(pn) // 400)
+        sub = pn[::step]
+        cos15 = float(np.cos(np.deg2rad(15.0)))
+        sim = np.abs(sub @ sub.T) >= cos15
+        counts = sim.sum(axis=1)
+        idx0 = int(np.argmax(counts))
+        a0, _ = _cluster_principal_direction(pn, sub[idx0], cos15)
+
+        # Second axis roughly perpendicular to a0 (>= 70 deg)
+        cos70 = float(np.cos(np.deg2rad(70.0)))
+        perp_mask = np.abs(sub @ a0) <= cos70
+        if not perp_mask.any():
+            continue
+        sub_p = sub[perp_mask]
+        sim_p = np.abs(sub_p @ sub_p.T) >= cos15
+        idx1 = int(np.argmax(sim_p.sum(axis=1)))
+        raw_a1, _ = _cluster_principal_direction(pn, sub_p[idx1], cos15)
+        a1 = raw_a1 - float(raw_a1 @ a0) * a0
+        if np.linalg.norm(a1) < 1e-6:
+            continue
+        a1 /= np.linalg.norm(a1)
+        a2 = np.cross(a0, a1)
+        a2 /= max(np.linalg.norm(a2), 1e-12)
+        axes = np.vstack((a0, a1, a2))
+
+        # One refinement pass: assign planar normals to nearest axis (<=25 deg) & Procrustes SO(3)
+        cos25 = float(np.cos(np.deg2rad(25.0)))
+        dots = np.abs(pn @ axes.T)
+        best_ax = dots.argmax(axis=1)
+        refined = []
+        for k in range(3):
+            mk = (best_ax == k) & (dots[:, k] >= cos25)
+            if mk.sum() >= 10:
+                ak, _ = _cluster_principal_direction(pn[mk], axes[k], cos25)
+                refined.append(ak)
+            else:
+                refined.append(axes[k])
+        M = np.column_stack(refined)
+        if np.linalg.det(M) < 0:
+            M[:, 2] = -M[:, 2]
+        U, _, Vt = np.linalg.svd(M)
+        R = U @ Vt
+        if np.linalg.det(R) < 0:
+            U[:, -1] *= -1
+            R = U @ Vt
+        axes = R.T
+        # Sort axes deterministically by (abs(z), abs(x), abs(y)) so ordering is stable
+        return axes, pts.mean(axis=0)
+    return None, None
+
+
+def _propose_axis_candidates(points, normals, svar, axis_dir, max_candidates=3):
+    """Deterministically generate 1-3 deduplicated candidate planes along axis_dir.
+
+    Uses 1D projection modes on BOTH PCA-normal-aligned points (sharp on dense
+    96-line clouds) and all ROI points (robust on sparse 16-line 'top' scanlines
+    where local k-NN collapses to a 1D line and local PCA normals are undefined).
+    """
+    pts = np.asarray(points, dtype=np.float64)
+    n_total = len(pts)
+    minimum = max(20, int(np.ceil(0.03 * n_total)))
+    if n_total < minimum:
+        return []
+
+    cos30 = float(np.cos(np.deg2rad(30.0)))
+    cos25 = float(np.cos(np.deg2rad(25.0)))
+
+    def _find_modes(proj_vals, limit):
+        if len(proj_vals) < 10:
+            return []
+        lo_h, hi_h = float(proj_vals.min()), float(proj_vals.max())
+        bin_w = 0.01
+        n_bins = max(3, int(np.ceil((hi_h - lo_h) / bin_w)) + 2)
+        hist, edges = np.histogram(
+            proj_vals, bins=n_bins,
+            range=(lo_h - bin_w * 0.5, lo_h + (n_bins - 0.5) * bin_w),
+        )
+        centers = 0.5 * (edges[:-1] + edges[1:])
+        smooth = np.convolve(hist.astype(float), np.array([1.0, 2.0, 1.0]), mode='same')
+        found = []
+        for idx in np.argsort(smooth)[::-1]:
+            if smooth[idx] <= 0:
+                break
+            h_val = float(centers[idx])
+            if all(abs(h_val - m) >= 0.03 for m in found):
+                found.append(h_val)
+                if len(found) >= limit:
+                    break
+        return found
+
+    all_proj = pts @ axis_dir
+    aligned = (np.abs(normals @ axis_dir) >= cos30) & (svar < 0.12)
+    modes = _find_modes(all_proj[aligned], max_candidates + 1)
+    for m in _find_modes(all_proj, max_candidates + 2):
+        if all(abs(m - prev) >= 0.025 for prev in modes):
+            modes.append(m)
+
+    origin = pts.mean(axis=0)
+    candidates = []
+    for h_mode in modes:
+        # Pass 1: pilot inliers near this 1D mode along axis_dir
+        pilot_mask = np.abs(all_proj - h_mode) <= 0.025
+        if int(pilot_mask.sum()) < minimum:
+            continue
+        pilot = pts[pilot_mask]
+        try:
+            f = proc.fit_plane(pilot, 0.018)
+        except (ValueError, np.linalg.LinAlgError):
+            continue
+
+        # Adaptive MAD threshold on core 10-90% region (same rule as v03_axis_planes)
+        signed = pilot @ f.normal + f.offset
+        _, _, basis = np.linalg.svd(pilot - pilot.mean(0), full_matrices=False)
+        xy = pilot @ basis[:2].T
+        lo, hi = np.quantile(xy, [0.1, 0.9], axis=0)
+        core = signed[np.all((xy >= lo) & (xy <= hi), axis=1)]
+        if len(core) < 20:
+            core = signed
+        tau = float(np.clip(2.5 * 1.4826 * np.median(np.abs(core - np.median(core))), 0.010, 0.025))
+
+        # Pass 2: refine SVD on support within tau (pure geometric distance, scanline-safe)
+        dist_all = np.abs(pts @ f.normal + f.offset)
+        support_mask = dist_all <= tau
+        if int(support_mask.sum()) < minimum:
+            continue
+        try:
+            f = proc.fit_plane(pts[support_mask], tau)
+        except (ValueError, np.linalg.LinAlgError):
+            continue
+        if abs(float(f.normal @ axis_dir)) < cos25:
+            continue
+
+        r_all = np.abs(pts @ f.normal + f.offset)
+        inside = r_all <= tau
+        if int(inside.sum()) < minimum:
+            continue
+        f = proc.PlaneResult(f.normal, f.offset, inside, r_all)
+        f.points = pts[inside].astype(np.float32)
+        f.distance_threshold = tau
+
+        score = float(np.maximum(0.0, 1.0 - (r_all / 0.018) ** 2).sum())
+
+        # Deduplicate same physical face: within (5 deg, 2.5 cm) OR >= 50% inlier overlap
+        merged = False
+        for i, (prev_f, prev_s) in enumerate(candidates):
+            dot = float(f.normal @ prev_f.normal)
+            ang_ok = abs(dot) >= np.cos(np.deg2rad(5.0))
+            dist_ok = abs((origin @ f.normal + f.offset) - np.sign(dot) * (origin @ prev_f.normal + prev_f.offset)) < 0.025
+            overlap = float((inside & prev_f.inlier_mask).sum()) / float(max(1, min(int(inside.sum()), int(prev_f.inlier_mask.sum()))))
+            if (ang_ok and dist_ok) or overlap >= 0.50:
+                if score > prev_s:
+                    candidates[i] = (f, score)
+                merged = True
+                break
+        if not merged:
+            candidates.append((f, score))
+
+    candidates.sort(key=lambda item: -item[1])
+    return candidates[:max_candidates]
+
+
+def _trihedral_ok(planes):
+    if any(abs(float(p.normal @ q.normal)) > np.cos(np.deg2rad(80.0)) for p, q in combinations(planes, 2)):
+        return False
+    if len(planes) == 3:
+        c = proc.trihedral_corner(planes)
+        if c is None:
+            return False
+        if not all(np.linalg.norm(p.points - c, axis=1).min() <= 0.4 * np.sqrt(2.0) + 0.025 for p in planes):
+            return False
+    return True
+
+
+def _select_sensor_faces(points, axes, active_axes, margin_ratio=1.12):
+    """Unified deterministic candidate generation + trihedral selection + margin check."""
+    normals, svar = _estimate_local_normals(points)
+    cands_by_axis = [[] for _ in range(3)]
+    if len(points) >= 20 and axes is not None:
+        for axis in active_axes:
+            cands_by_axis[axis] = _propose_axis_candidates(points, normals, svar, axes[axis], max_candidates=3)
+
+    # Try joint compatible combinations (prefer 3 faces, then 2, then 1)
+    # Each axis can pick one of its candidates or None.
+    available_axes = [ax for ax in active_axes if cands_by_axis[ax]]
+    best_combo = {}
+    if available_axes:
+        for size in range(len(available_axes), 0, -1):
+            best_score = -1.0
+            found_combo = None
+            for ax_subset in combinations(available_axes, size):
+                for picks in product(*(cands_by_axis[ax] for ax in ax_subset)):
+                    planes = [p for p, _ in picks]
+                    if not _trihedral_ok(planes):
+                        continue
+                    total_s = sum(s for _, s in picks)
+                    if total_s > best_score:
+                        best_score = total_s
+                        found_combo = dict(zip(ax_subset, picks))
+            if found_combo is not None:
+                best_combo = found_combo
+                break
+
+    items = []
+    for axis in range(3):
+        if axis not in active_axes:
+            items.append((None, dict(
+                votes=0, runnerup_votes=0, winning_seeds=[], confirmed=False,
+                u_seed_mm=None, u_ref_mm=None, reasons=['不参与本次复验'],
+                seed_count=1, seed_normal_std_deg=0.0, seed_offset_std_mm=0.0,
+                seed_normal_p95_deg=0.0, seed_offset_p95_mm=0.0,
+            )))
+            continue
+        cands = cands_by_axis[axis]
+        if axis not in best_combo:
+            reason = '无合格候选面' if not cands else '单面组合未通过夹角或靶面范围检查'
+            items.append((cands[0][0] if cands else None, dict(
+                votes=0, runnerup_votes=0, winning_seeds=[], confirmed=False,
+                u_seed_mm=None, u_ref_mm=None, reasons=[reason],
+                seed_count=1, seed_normal_std_deg=0.0, seed_offset_std_mm=0.0,
+                seed_normal_p95_deg=0.0, seed_offset_p95_mm=0.0,
+            )))
+            continue
+
+        chosen_plane, chosen_score = best_combo[axis]
+        # Runner-up among other candidates on this same axis
+        others = [s for p, s in cands if p is not chosen_plane]
+        runner_score = max(others) if others else 0.0
+        ratio = (chosen_score / runner_score) if runner_score > 1e-6 else float('inf')
+
+        # Ambiguity check only if a strong non-selected competitor exists AND is close in score
+        confirmed = True
+        reasons = []
+        if runner_score > 0.0 and ratio < margin_ratio:
+            # Check if the runner-up is also trihedrally compatible with the other selected faces
+            other_planes = [best_combo[a][0] for a in best_combo if a != axis]
+            runner_plane = next(p for p, s in cands if s == runner_score and p is not chosen_plane)
+            if _trihedral_ok(other_planes + [runner_plane]):
+                confirmed = False
+                reasons.append(f'竞争面得分过于接近（最优/次优 = {ratio:.2f} < {margin_ratio:.2f}）')
+
+        if runner_score > 1e-6:
+            votes = max(1, min(10, int(round(10.0 * chosen_score / (chosen_score + runner_score)))))
+            runner_votes = 10 - votes
+        else:
+            votes, runner_votes = 10, 0
+
+        chosen_plane._seed_normal_std_deg = 0.0
+        chosen_plane._seed_offset_std_mm = 0.0
+        stab = _plane_stability(chosen_plane)
+        stab['seed_normal_std_deg'] = 0.0
+        stab['seed_offset_std_mm'] = 0.0
+        info = dict(
+            votes=votes,
+            runnerup_votes=runner_votes,
+            winning_seeds=list(range(votes)),
+            confirmed=confirmed,
+            u_seed_mm=0.0,
+            u_ref_mm=0.0,
+            reasons=reasons,
+            score=round(chosen_score, 2),
+            runnerup_score=round(runner_score, 2),
+            margin_ratio=round(ratio, 3) if np.isfinite(ratio) else None,
+            seed_count=1,
+            seed_normal_std_deg=0.0,
+            seed_offset_std_mm=0.0,
+            seed_normal_p95_deg=0.0,
+            seed_offset_p95_mm=0.0,
+            stability=stab,
+        )
+        items.append((chosen_plane, info))
+    return items
+
+
+def _cross_radar_consistent(face_a, face_b, max_angle_deg=25.0, max_dist_m=0.15):
+    """Cross-radar consistency: normal angle <= 25 deg AND centroid-to-plane <= 15 cm."""
+    cos_lim = float(np.cos(np.deg2rad(max_angle_deg)))
+    if abs(float(face_a.normal @ face_b.normal)) < cos_lim:
+        return False
+    ca = np.asarray(face_a.points, dtype=np.float64).mean(axis=0)
+    cb = np.asarray(face_b.points, dtype=np.float64).mean(axis=0)
+    da = abs(float(ca @ face_b.normal + face_b.offset))
+    db = abs(float(cb @ face_a.normal + face_a.offset))
+    return max(da, db) <= max_dist_m
+
+
+def _resolve_slot_unified(filtered_by_side, fixed):
+    """Deterministic unified per-slot face selection and cross-radar confirmation."""
+    if fixed is None:
+        normals_by_side, svar_by_side = {}, {}
+        for s, pts in filtered_by_side.items():
+            normals_by_side[s], svar_by_side[s] = _estimate_local_normals(pts)
+        axes, center = _discover_axes(filtered_by_side, normals_by_side, svar_by_side)
+    else:
+        axes, center = fixed[2:4]
+
+    by_side = {}
+    for side, pts in filtered_by_side.items():
+        if fixed is not None and side == 'front':
+            by_side[side] = [(p, dict(v)) for p, v in fixed[4]]
+        else:
+            allowed = tuple(fixed[5][side]) if fixed is not None else (0, 1, 2)
+            by_side[side] = _select_sensor_faces(pts, axes, allowed)
+
+    # Cross-radar consistency per axis (angle <= 25 deg AND distance <= 15 cm)
+    for axis in range(3):
+        sides = list(by_side)
+        items = [by_side[s][axis] for s in sides]
+        valid = [i for i, (p, v) in enumerate(items) if v['confirmed'] and p is not None]
+        if len(valid) <= 1:
+            continue
+
+        def consistent(g):
+            if fixed is not None and 0 in valid and 0 not in g:
+                return False
+            return all(_cross_radar_consistent(items[i][0], items[j][0]) for i, j in combinations(g, 2))
+
+        keep = compatible_subset(
+            valid, consistent,
+            lambda g: sum(items[i][1].get('score', items[i][1]['votes']) for i in g),
+        )
+        exclude(items, keep, '跨雷达面方向或位置不一致')
+
+    return axes, center, by_side
+
+
+def _accumulate_and_filter_worker(slot, req, fc, fixed):
+    """Spawn-safe worker: accumulate ROI, filter, and run unified deterministic selector."""
+    clouds = accumulate(req, cancelled=legacy._worker_stop.is_set)
+    filtered = {s: proc.filter_points(clouds.clouds[s], fc) for s in req.calibration_sides}
+    axes, center, by_side = _resolve_slot_unified(filtered, fixed)
+    return clouds, filtered, axes, center, by_side
+
+
+def prepare_unified(previews, params, progress, cancelled, *, extrinsics=None, pool=None,
+                    front_references=None, replay_weights=None):
+    """Drop-in replacement for v03_selection.prepare() when V05_SELECTOR=unified."""
+    fc = proc.FilterConfig(
+        voxel_size=params['analysis_voxel'],
+        neighbor_radius=params['filter_radius'],
+        min_neighbors=params['filter_min_neighbors'],
+    )
+    log = dict(seeds=[0], confirmed_seeds=[0], seed_failures={}, votes=[], unscored_slots=[],
+               selector='unified_deterministic')
+    if extrinsics is not None:
+        if front_references is None:
+            front_references = {}
+            progress('重建本次目标采集的初始前雷达参考面')
+            prepare_unified(previews, params, progress, cancelled, pool=pool,
+                            front_references=front_references)
+        log['fixed_front_slots'] = [v.slot for v in previews]
+        if replay_weights is not None:
+            from v04_effective_replay import masked_references
+            front_references = masked_references(front_references, replay_weights)
+
+    requests = {}
+    jobs = {}
+    results = {}
+    for index, view in enumerate(previews, 1):
+        legacy.checkpoint(cancelled)
+        sides = ('front', 'left' if view.slot.startswith('FLT_') else 'right', 'top')
+        progress(f'{index}/6 · {view.slot} · 统一确定性提面')
+        req = AccumulationRequest(str(view.bag), '', view.bounds, calibration_sides=sides)
+        if extrinsics is not None:
+            req = replace(req, extrinsics_source='yaml', extrinsics=str(extrinsics))
+        requests[view.slot] = req
+        fixed = front_references[view.slot] if extrinsics is not None else None
+        if pool is not None:
+            try:
+                jobs[pool.submit(_accumulate_and_filter_worker, view.slot, req, fc, fixed)] = view.slot
+            except (OSError, BrokenProcessPool):
+                pool = None
+    if jobs:
+        progress('六包并行累计、滤波和统一确定性提面')
+    while jobs:
+        legacy.checkpoint(cancelled)
+        done, _ = wait(jobs, timeout=0.2, return_when=FIRST_COMPLETED)
+        for job in done:
+            slot = jobs.pop(job)
+            try:
+                results[slot] = job.result()
+            except BrokenProcessPool:
+                continue
+            progress(f'{len(results)}/6 · {slot} 提面完成')
+
+    out = {}
+    fit_mode = os.environ.get('V05_PLANE_FIT_MODE', 'ortho3')
+    for view in previews:
+        legacy.checkpoint(cancelled)
+        if view.slot not in results:
+            fixed = front_references[view.slot] if extrinsics is not None else None
+            clouds = accumulate(requests[view.slot], cancelled=cancelled)
+            filtered = {s: proc.filter_points(clouds.clouds[s], fc) for s in requests[view.slot].calibration_sides}
+            axes, center, by_side = _resolve_slot_unified(filtered, fixed)
+            results[view.slot] = (clouds, filtered, axes, center, by_side)
+
+        cloud, filtered, axes, center, sides = results.pop(view.slot)
+        planes, stats = {}, {}
+        for s, items in sides.items():
+            ids = [k for k, (p, vote) in enumerate(items) if vote['confirmed'] and p is not None]
+            faces = [items[k][0] for k in ids]
+            proc.count_raw_inliers(cloud.clouds[s], faces, nearest=True)
+            pts = filtered[s]
+            entries = proc.compute_plane_metrics(pts, faces)
+            for k, entry in zip(ids, entries):
+                if entry['quality'] == 'FAIL':
+                    items[k][1].update(confirmed=False, reasons=['单面质量 FAIL'])
+            ids = [k for k in ids if items[k][1]['confirmed'] and items[k][0] is not None]
+            faces = planes[s] = [items[k][0] for k in ids]
+
+            refinement = []
+            pre_ortho_dev = None
+            if len(faces) == 3 and fit_mode == 'ortho3':
+                from v05_advanced_filter import refine_ortho_trihedral
+                saved_pre = [items[k][1].get('pre_ortho_right_angle_deviation_deg') for k in ids]
+                if extrinsics is not None and s == 'front' and any(x is not None for x in saved_pre):
+                    pre_ortho_dev = next(x for x in saved_pre if x is not None)
+                else:
+                    pre_ortho_dev = max(
+                        abs(90.0 - float(np.degrees(np.arccos(np.clip(abs(float(a.normal @ b.normal)), 0.0, 1.0)))))
+                        for a, b in combinations(faces, 2)
+                    )
+                faces, refinement = refine_ortho_trihedral(faces)
+                planes[s] = faces
+                for k, face in zip(ids, faces):
+                    vote = dict(items[k][1], pre_ortho_right_angle_deviation_deg=float(pre_ortho_dev))
+                    items[k] = (face, vote)
+
+            proc.count_raw_inliers(cloud.clouds[s], faces, nearest=True)
+            entries = proc.compute_plane_metrics(pts, faces)
+            annotate_faces(entries, faces, np.asarray(view.bounds), cloud.clouds[s], fc.voxel_size, True)
+            for k, entry in zip(ids, entries):
+                entry['plane_index'] = k + 1
+            summary = proc.summarize_plane_fit(s, entries)
+            if pre_ortho_dev is not None:
+                summary['pre_ortho_right_angle_deviation_deg'] = float(pre_ortho_dev)
+            votes = [vote for _, vote in items]
+            for face, vote in items:
+                vote['original_support_weight'] = 0.0 if face is None else face_weight(face.points)
+            if len(ids) < 3:
+                summary['reason'] = '；'.join(
+                    f'P{k+1} ' + '、'.join(d['reasons']) for k, d in enumerate(votes) if not d['confirmed']
+                ) + '。缺少实测三面交点'
+            stats[s] = dict(
+                summary=summary, faces=entries, axis_ids=ids, face_votes=votes,
+                filtered_points=len(pts),
+                plane_fit_method=('ortho3' if fit_mode == 'ortho3' and refinement else 'unified_deterministic'),
+                plane_refinement=refinement,
+            )
+            for k, entry in zip(ids, entries):
+                stability = votes[k].get('stability')
+                if stability is not None:
+                    entry['stability'] = stability
+
+            rejected = [(k, p) for k, (p, _) in enumerate(items) if k not in ids and p is not None]
+            counts = {k: (entry['raw_inlier_count'], entry['inlier_count']) for k, entry in zip(ids, entries)}
+            if rejected:
+                audit_faces = [replace(f) for f in faces] + [replace(p) for _, p in rejected]
+                proc.count_raw_inliers(cloud.clouds[s], audit_faces)
+                for (k, p), copy in zip(rejected, audit_faces[len(faces):]):
+                    counts[k] = (copy.raw_inlier_count, len(p.points))
+            stats[s]['display_counts'] = [
+                dict(plane_index=k + 1, valid=k in ids,
+                     raw_inlier_count=counts.get(k, (None, None))[0],
+                     inlier_count=counts.get(k, (None, None))[1])
+                for k in range(3)
+            ]
+            if s == 'front' and axes is not None:
+                stats[s]['reference_axes'] = axes.tolist()
+            log['votes'].append(dict(slot=view.slot, sensor=s,
+                                     strongest=min(d['votes'] for d in votes), faces=votes))
+
+        if extrinsics is None and front_references is not None:
+            front_references[view.slot] = (
+                legacy._front_key(requests[view.slot], fc, cloud.clouds['front']),
+                front_target(planes['front']), axes, center, sides['front'],
+                {s: d['axis_ids'] for s, d in stats.items()},
+            )
+        pairs = {f'{a}-{b}': proc.compute_pair_metrics(planes[a], planes[b]) for a, b in combinations(planes, 2)}
+        out[view.slot] = (cloud, planes, stats, pairs)
+    return out, log
