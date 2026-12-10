@@ -367,12 +367,7 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
             scenes[p.slot] = Scene.capture(clouds, planes)
             sources[p.slot] = dict(frames=fr, edges=pack_edges(edges),
                 faces={'initial':scenes[p.slot].metadata['faces']},
-                initial=transform_key({s: old['front'].inverse() @ old[s] for s in sides}),
-                channel_bias={
-                    'yaml': clouds.provenance.get('channel_bias_yaml'),
-                    'applied': bool(clouds.provenance.get('channel_bias_applied')),
-                    'corrected_bag': clouds.provenance.get('corrected_bag'),
-                })
+                initial=transform_key({s: old['front'].inverse() @ old[s] for s in sides}))
             _,_,axes,center,*_ = front_references[p.slot]
             if axes is None:
                 axes,center=np.eye(3),np.zeros(3)  # Empty placement has no residuals.
@@ -467,13 +462,7 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
                 on_result('bag', (p.slot, '复验', row['sensors'], row['pairs']))
             failures.extend(f'{p.slot} · {reason}' for reason in row['summary']['replay_problems'])
         inputs=[dict(slot=p.slot,bag=p.bag.name,bounds=p.bounds.tolist()) for p in previews]
-        channel_bias = {
-            'yaml': os.environ.get('V05_CHANNEL_BIAS_YAML') or None,
-            'corrected_bag_dir': os.environ.get('V05_CORRECTED_BAG_DIR') or None,
-            'enabled': bool(os.environ.get('V05_CHANNEL_BIAS_YAML')),
-        }
-        write_yaml(stage/'batch_config.yaml',dict(
-            params=params, cases=inputs, channel_bias=channel_bias))
+        write_yaml(stage/'batch_config.yaml',dict(params=params,cases=inputs))
         if not solver['accepted'] and not failures:
             failures.append(solver['reason'])
             if on_result:on_result('issue',solver['reason'])
@@ -485,7 +474,7 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
             identity=identity, validation_method='adaptive_ten_seed',
             selection=vote_record, cases=inputs, params=params, solver=solver,
             initial=initial, validation=rows, failures=failures,
-            scene_sources=sources, mount_changes=changes, channel_bias=channel_bias),
+            scene_sources=sources, mount_changes=changes),
             ensure_ascii=False, indent=2, allow_nan=False));
         if solver['accepted'] and not failures:candidate.rename(stage/'suggested_extrinsics.yaml')
         out=parent/('FLRT_V05_result_report_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'));stage.rename(out)

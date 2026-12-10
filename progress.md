@@ -491,6 +491,13 @@ RANSAC 和覆盖：
 - **输出目录或文件**：界面生成结果默认位于所选墙面补偿目录的 `wall_channel_bias_results`，随后由现有 V05 流程写入设备目录 `corrected_bags` 和标定结果目录。
 - **结论与待办**：墙面补偿包选择、补偿表生成、自动加载和直接 YAML 加载已形成一条界面流程。尚未在无显示器环境中启动 Tk 窗口做鼠标级交互检查，命令链和 Python 编译已验证。
 
+### 2026-12-10 回退已放弃的墙面通道补偿界面接入
+
+- **改动文件与开关**：撤销 `v02_ui.py` 的墙面补偿包选择、补偿 YAML 选择和自动生成控件，撤销 `lidar_cube_viewer.py` 的 `--channel-bias-yaml` 参数，撤销 `v02_batch.py`、`lidar_cube_core.py` 中由本次界面接入新增的补偿结果元数据，移除 `README.md` 对应说明。保留原有 `V05_CHANNEL_BIAS_YAML` 底层读取实现和 `v05_channel_bias.py`。
+- **验证**：ROS 2 环境下 `test_v05_channel_bias.py` 通过 **2/2**。全量 Python 编译通过，输出 `PY_COMPILE_ROLLBACK_OK`。`lidar_cube_viewer.py --help` 已恢复为仅 `--front-only` 和数据目录参数。
+- **输出目录或文件**：代码回退位于 `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05`。墙面补偿实验产物保留在 `/home/libpeet/calibration_ws/data/aps020_FRT_cal/wall_channel_bias_results`，未纳入 V05 界面默认流程。
+- **结论与待办**：已恢复到墙面通道补偿界面接入前的代码入口，保留底层环境变量兼容能力。后续若重新启用补偿，应从独立实验开关开始设计。
+
 ### 2026-12-10 `V05_MOD4_DESAWTOOTH=1`（3-DOF 自适应 `mod4` 去锯齿）V05 闭环与跨批重复性验证
 
 - **改动文件与开关**：`v05_channel_bias.py`（新增 `estimate_mod4_roi_bias()`，跳过 `top`，仅对 Airy 雷达在当前 ROI 内拟合 3-DOF 零和 `mod4` 相位偏移）、`lidar_cube_core.py`、`v02_batch.py`；默认关闭，通过 `V05_MOD4_DESAWTOOTH=1` 启用。

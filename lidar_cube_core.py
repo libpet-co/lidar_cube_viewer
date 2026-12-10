@@ -568,9 +568,6 @@ def accumulate(request, progress=None, cancelled=None):
         'source_bag': str(Path(request.bag).expanduser().resolve()),
         'corrected_bag': str(corrected_bag_path) if corrected_bag_path else None,
         'corrected_bag_stats': corrected_bag_stats,
-        'channel_bias_yaml': (str(Path(bias_path).expanduser().resolve())
-                              if bias_path else None),
-        'channel_bias_applied': bool(corrected_bag_path),
         'sensor_frames': sensor_frames,
         'front_from_sensor': {side: dict(translation=mount.translation.tolist(),
                                         quaternion_xyzw=mount.rotation.as_quat().tolist())
