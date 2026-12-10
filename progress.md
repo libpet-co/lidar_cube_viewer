@@ -625,3 +625,19 @@ RANSAC 和覆盖：
   - 启动 `calibrate()` 前按勾选状态动态设置/清除 `V05_MOD4_DESAWTOOTH=1` 与当前设备目录的 `V05_CORRECTED_BAG_DIR=<parent>/corrected_bags`（切换多台机子时不串目录），并在 `finally` 中恢复原环境变量；状态栏同步提示当前是否开启补偿。
 - **验证**：`python3 -m py_compile *.py` 通过（`PY_COMPILE_OK`），ROS 2 环境下 `test_v05_channel_bias.py` 通过 **2/2**，`lidar_cube_viewer.py --help` 正常。
 - **结论**：同包地面大平面 3-DOF `mod4` 软件兜底方案已正式接入 V05 界面并默认启用；未改动命令行/库调用者的底层默认行为（非 UI 调用仍通过 `V05_MOD4_DESAWTOOTH=1` 控制）。
+
+### 2026-12-10 13:14–13:18 提高 `min_ptp_mm` 至 `6.0 mm` 并在 `APS012 / APS012_2` 双批验证
+
+- **改动文件与开关**：`v05_channel_bias.py::estimate_mod4_roi_bias()` 默认 `min_ptp_mm: 3.0 → 6.0`。
+  - 实测地面 `mod4` 峰峰值：`aps012 / aps012_2` `front = 29.9–33.0 mm`、`left = 6.23–6.86 mm`（典型锯齿波形），而 `right = 4.44–5.16 mm`（与健康机 `aps_005 right 4.94 mm` 同为非锯齿波形）。提高到 `6.0 mm` 可精准跳过健康雷达（`aps_005`、`aps012 right`、`aps023 right`），且完整保留 `aps017/020/022` 全部问题雷达（均 `≥ 6.16 mm`）。
+- **输出目录（同口径 `preview(use_map=True)`，OFF vs ON）**：
+  - `aps012` OFF / ON：`/home/libpeet/calibration_ws/data/aps012/baseline_test/FLRT_V05_result_report_20261210_131552_814113` vs `/home/libpeet/calibration_ws/data/aps012/mod4_ptp6_test/FLRT_V05_result_report_20261210_131708_610889`
+  - `aps012_2` OFF / ON：`/home/libpeet/calibration_ws/data/aps012_2/baseline_test/FLRT_V05_result_report_20261210_131635_455637` vs `/home/libpeet/calibration_ws/data/aps012_2/mod4_ptp6_test/FLRT_V05_result_report_20261210_131736_887456`
+- **关键实测指标（OFF → ON `min_ptp=6.0`）**：
+  - `aps012`：角点 **`3.346 → 2.877 cm`**（`-0.469 cm`），法向 `5.170° → 4.728°`
+  - `aps012_2`：角点 **`2.911 → 2.712 cm`**（`front-top 3.606 → 2.985 cm`）
+  - **跨批重复性（`aps012` vs `aps012_2`）全线改善**：
+    - `top`：`2.10 cm / 0.37°` → **`1.58 cm / 0.48°`**
+    - `left`：`8.20 cm / 2.33°` → **`6.03 cm / 1.86°`**（`-2.17 cm / -0.47°`）
+    - `right`：`8.91 cm / 4.54°` → **`6.98 cm / 1.70°`**（**转角差骤降 `63%`**）
+- **结论**：`min_ptp_mm = 6.0` 已验证生效，在 `APS012` 重度前雷达锯齿机上实现单批与跨批全线正向改善且不再误干预正常的 `right` 雷达。

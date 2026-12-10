@@ -225,7 +225,7 @@ def _extract_roi_planes(points, max_planes=3, threshold=0.03, min_inliers=150, i
 def estimate_mod4_roi_bias(input_bag, bounds, mounts, side_topics,
                            margin_m=.03, max_planes=3, clip_mm=20.0,
                            min_phase_samples=30, max_frames=4,
-                           min_blocks=4, min_ptp_mm=3.0):
+                           min_blocks=4, min_ptp_mm=6.0):
     """Estimate 3-DOF zero-sum mod-4 periodic range bias per Airy radar.
 
     Uses the full-FOV dominant large plane (typically the room floor, 30k-60k
