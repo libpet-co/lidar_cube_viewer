@@ -25,9 +25,12 @@ from scipy.spatial import cKDTree
 import lidar_cube_processing as proc
 from lidar_cube_core import AccumulationRequest, accumulate
 from lidar_cube_joint import face_weight
+from experimental_oneface.votes import anchors
 from v03_guidance import annotate_faces
 import v03_selection as legacy
 from v04_face_selection import _plane_stability, compatible_subset, exclude, front_target
+
+UNIFIED_SEEDS = (0, 1, 2, 3, 4)
 
 
 def _estimate_local_normals(points, k=16, max_radius=0.10):
@@ -262,16 +265,14 @@ def _trihedral_ok(planes):
     return True
 
 
-def _select_sensor_faces(points, axes, active_axes, margin_ratio=1.12):
-    """Unified deterministic candidate generation + trihedral selection + margin check."""
+def _pick_single_run(points, axes, active_axes):
+    """Single deterministic unified extraction on a (subsampled) cloud."""
     normals, svar = _estimate_local_normals(points)
     cands_by_axis = [[] for _ in range(3)]
     if len(points) >= 20 and axes is not None:
         for axis in active_axes:
             cands_by_axis[axis] = _propose_axis_candidates(points, normals, svar, axes[axis], max_candidates=3)
 
-    # Try joint compatible combinations (prefer 3 faces, then 2, then 1)
-    # Each axis can pick one of its candidates or None.
     available_axes = [ax for ax in active_axes if cands_by_axis[ax]]
     best_combo = {}
     if available_axes:
@@ -290,35 +291,102 @@ def _select_sensor_faces(points, axes, active_axes, margin_ratio=1.12):
             if found_combo is not None:
                 best_combo = found_combo
                 break
+    return best_combo
 
-    orig_planes = {ax: best_combo[ax][0] for ax in best_combo}
 
-    # Edge-stripping & strict nearest-plane ownership refit across selected faces
-    if len(best_combo) >= 2 and len(points) >= 20:
-        pts_all = np.asarray(points, dtype=np.float64)
-        sel_axes = sorted(best_combo)
-        sel_planes = [best_combo[a][0] for a in sel_axes]
-        dists = np.column_stack([np.abs(pts_all @ p.normal + p.offset) for p in sel_planes])
-        nearest = np.argmin(dists, axis=1)
-        second = np.partition(dists, 1, axis=1)[:, 1]
-        for idx, ax in enumerate(sel_axes):
-            p, sc = best_combo[ax]
-            tau = float(p.distance_threshold or 0.02)
-            clean_mask = (nearest == idx) & (dists[:, idx] <= tau) & (second > 0.030)
-            if int(clean_mask.sum()) >= max(20, int(0.45 * len(p.points))):
-                try:
-                    refit = proc.fit_plane(pts_all[clean_mask], tau)
-                except (ValueError, np.linalg.LinAlgError):
-                    continue
-                if float(refit.normal @ p.normal) < 0:
-                    refit = proc.PlaneResult(-refit.normal, -refit.offset, refit.inlier_mask, refit.residuals)
-                r_all = np.abs(pts_all @ refit.normal + refit.offset)
-                inside_clean = (nearest == idx) & (r_all <= tau) & (second > 0.030)
-                if int(inside_clean.sum()) >= 20:
-                    new_p = proc.PlaneResult(refit.normal, refit.offset, inside_clean, r_all)
-                    new_p.points = pts_all[inside_clean].astype(np.float32)
-                    new_p.distance_threshold = tau
-                    best_combo[ax] = (new_p, sc)
+def _cluster_seed_planes(cands_by_seed):
+    """5-subsample clustering + real u_seed_mm/u_ref_mm (exact same metric as v04_face_selection)."""
+    seeds = sorted(cands_by_seed)
+    info = dict(votes=0, runnerup_votes=0, winning_seeds=[], confirmed=False,
+                u_seed_mm=None, u_ref_mm=None, reasons=[])
+    if not seeds:
+        info['reasons'].append('五个子采样均缺少覆盖合格的候选面')
+        return None, info
+
+    cells = {i: anchors(p.points, p.normal, p.offset) for i, p in cands_by_seed.items()}
+    distances = {}
+    for i, j in combinations(seeds, 2):
+        p, q = cands_by_seed[i], cands_by_seed[j]
+        dot = float(p.normal @ q.normal)
+        x = np.vstack((cells[i], cells[j]))
+        delta = x @ (p.normal - np.sign(dot) * q.normal) + p.offset - np.sign(dot) * q.offset
+        angle = float(np.rad2deg(np.arccos(np.clip(abs(dot), 0.0, 1.0))))
+        distances[i, j] = max(angle / 5.0, float(np.quantile(np.abs(delta), 0.75)) / 0.025)
+
+    def distance(i, j):
+        return 0.0 if i == j else distances[min(i, j), max(i, j)]
+
+    def cluster(ids):
+        for size in range(len(ids), 0, -1):
+            groups = [g for g in combinations(ids, size)
+                      if all(distance(i, j) <= 1.0 for i, j in combinations(g, 2))]
+            if groups:
+                return min(groups, key=lambda g: sum(distance(i, j) for i, j in combinations(g, 2)))
+        return ()
+
+    winners = cluster(seeds)
+    runner = cluster([i for i in seeds if i not in winners])
+    medoid = min(winners, key=lambda i: sum(distance(i, j) for j in winners))
+    p = cands_by_seed[medoid]
+    confirmed = len(winners) >= 3 and len(winners) > len(runner)
+    info.update(votes=len(winners), runnerup_votes=len(runner),
+                winning_seeds=list(winners), confirmed=confirmed)
+    if not confirmed:
+        info['reasons'].append(f'身份未确认：最高 {len(winners)}/5 票，竞争 {len(runner)}/5 票')
+
+    x = anchors(p.points, p.normal, p.offset)
+    heights = np.array([
+        -(x @ cands_by_seed[i].normal + cands_by_seed[i].offset) /
+        (p.normal @ cands_by_seed[i].normal)
+        for i in winners
+    ])
+    info['u_seed_mm'] = float(1000.0 * np.quantile(np.abs(heights - np.median(heights, axis=0)), 0.75))
+    info['u_ref_mm'] = float(1000.0 * np.quantile(np.abs(heights + (x @ p.normal + p.offset)), 0.75))
+
+    all_angles, all_offsets = [], []
+    for i in seeds:
+        q = cands_by_seed[i]
+        sign = 1.0 if float(q.normal @ p.normal) >= 0.0 else -1.0
+        qn, qd = sign * q.normal, sign * q.offset
+        angle = float(np.degrees(np.arccos(np.clip(float(qn @ p.normal), -1.0, 1.0))))
+        shift = -(x @ qn + qd) / float(p.normal @ qn)
+        all_angles.append(angle)
+        all_offsets.append(float(np.median(shift) * 1000.0))
+
+    def spread(vals):
+        return float(np.std(vals, ddof=1)) if len(vals) >= 2 else None
+
+    info.update(
+        seed_count=len(all_angles),
+        seed_normal_std_deg=spread(all_angles),
+        seed_offset_std_mm=spread(all_offsets),
+        seed_normal_p95_deg=float(np.percentile(all_angles, 95)) if all_angles else None,
+        seed_offset_p95_mm=float(np.percentile(np.abs(np.asarray(all_offsets) - np.median(all_offsets)), 95)) if all_offsets else None,
+    )
+    p._seed_normal_std_deg = info['seed_normal_std_deg']
+    p._seed_offset_std_mm = info['seed_offset_std_mm']
+    stab = _plane_stability(p)
+    stab['seed_normal_std_deg'] = info['seed_normal_std_deg']
+    stab['seed_offset_std_mm'] = info['seed_offset_std_mm']
+    info['stability'] = stab
+    return p, info
+
+
+def _select_sensor_faces(points, axes, active_axes):
+    """5-subsample unified deterministic extraction + voting + real u_seed_mm + edge-strip."""
+    choices = [{} for _ in range(3)]
+    pts = np.asarray(points, dtype=np.float64)
+    if len(pts) >= 20 and axes is not None:
+        _, ids = np.unique(np.floor(pts / 0.04).astype(int), axis=0, return_inverse=True)
+        count = int(ids.max()) + 1
+        for seed in UNIFIED_SEEDS:
+            rng = np.random.default_rng(seed + 19003)
+            take = np.zeros(count, bool)
+            take[rng.choice(count, int(np.ceil(0.85 * count)), replace=False)] = True
+            sub_pts = pts[take[ids]]
+            combo = _pick_single_run(sub_pts, axes, active_axes)
+            for ax, (plane, _sc) in combo.items():
+                choices[ax][seed] = plane
 
     items = []
     for axis in range(3):
@@ -326,75 +394,45 @@ def _select_sensor_faces(points, axes, active_axes, margin_ratio=1.12):
             items.append((None, dict(
                 votes=0, runnerup_votes=0, winning_seeds=[], confirmed=False,
                 u_seed_mm=None, u_ref_mm=None, reasons=['不参与本次复验'],
-                seed_count=1, seed_normal_std_deg=0.0, seed_offset_std_mm=0.0,
-                seed_normal_p95_deg=0.0, seed_offset_p95_mm=0.0,
             )))
-            continue
-        cands = cands_by_axis[axis]
-        if axis not in best_combo:
-            reason = '无合格候选面' if not cands else '单面组合未通过夹角或靶面范围检查'
-            items.append((cands[0][0] if cands else None, dict(
-                votes=0, runnerup_votes=0, winning_seeds=[], confirmed=False,
-                u_seed_mm=None, u_ref_mm=None, reasons=[reason],
-                seed_count=1, seed_normal_std_deg=0.0, seed_offset_std_mm=0.0,
-                seed_normal_p95_deg=0.0, seed_offset_p95_mm=0.0,
-            )))
-            continue
-
-        chosen_plane, chosen_score = best_combo[axis]
-        orig_plane = orig_planes[axis]
-        # Runner-up among other candidates on this same axis
-        others = [s for p, s in cands if p is not orig_plane]
-        runner_score = max(others) if others else 0.0
-        ratio = (chosen_score / runner_score) if runner_score > 1e-6 else float('inf')
-
-        # Ambiguity check only if a strong non-selected competitor exists AND is close in score
-        confirmed = True
-        reasons = []
-        if runner_score > 0.0 and ratio < margin_ratio:
-            # Check if the runner-up is also trihedrally compatible with the other selected faces
-            other_planes = [best_combo[a][0] for a in best_combo if a != axis]
-            runner_plane = next(p for p, s in cands if s == runner_score and p is not orig_plane)
-            if _trihedral_ok(other_planes + [runner_plane]):
-                confirmed = False
-                reasons.append(f'竞争面得分过于接近（最优/次优 = {ratio:.2f} < {margin_ratio:.2f}）')
-
-        if runner_score > 1e-6:
-            votes = max(1, min(10, int(round(10.0 * chosen_score / (chosen_score + runner_score)))))
-            runner_votes = 10 - votes
         else:
-            votes, runner_votes = 10, 0
+            items.append(_cluster_seed_planes(choices[axis]))
 
-        chosen_plane._seed_normal_std_deg = 0.0
-        chosen_plane._seed_offset_std_mm = 0.0
-        stab = _plane_stability(chosen_plane)
-        strip_std_n = stab.get('leave_one_scanline_normal_std_deg') or 0.0
-        strip_std_d = stab.get('leave_one_scanline_offset_std_mm') or 0.0
-        strip_max_d = stab.get('leave_one_scanline_offset_max_mm') or 0.0
-        band_std_d = stab.get('channel_plane_offset_std_mm') or 0.0
-        u_det_seed = float(max(strip_max_d, 2.0 * strip_std_d))
-        u_det_ref = float(band_std_d)
-        stab['seed_normal_std_deg'] = float(strip_std_n)
-        stab['seed_offset_std_mm'] = float(strip_std_d)
-        info = dict(
-            votes=votes,
-            runnerup_votes=runner_votes,
-            winning_seeds=list(range(votes)),
-            confirmed=confirmed,
-            u_seed_mm=u_det_seed,
-            u_ref_mm=u_det_ref,
-            reasons=reasons,
-            score=round(chosen_score, 2),
-            runnerup_score=round(runner_score, 2),
-            margin_ratio=round(ratio, 3) if np.isfinite(ratio) else None,
-            seed_count=1,
-            seed_normal_std_deg=float(strip_std_n),
-            seed_offset_std_mm=float(strip_std_d),
-            seed_normal_p95_deg=float(stab.get('leave_one_scanline_normal_max_deg') or 0.0),
-            seed_offset_p95_mm=float(strip_max_d),
-            stability=stab,
-        )
-        items.append((chosen_plane, info))
+    # Re-verify trihedral compatibility across confirmed medoids
+    def _compat(group):
+        return _trihedral_ok([items[i][0] for i in group])
+
+    confirmed_ids = [i for i, (p, v) in enumerate(items) if v['confirmed'] and p is not None]
+    keep = compatible_subset(confirmed_ids, _compat, lambda g: sum(items[i][1]['votes'] for i in g))
+    exclude(items, keep, '单面组合未通过夹角或靶面范围检查')
+
+    # Rebuild confirmed faces on full filtered cloud with strict nearest-plane & 2.5cm edge clearance
+    final_ids = [i for i, (p, v) in enumerate(items) if v['confirmed'] and p is not None]
+    if len(final_ids) >= 2 and len(pts) >= 20:
+        sel_planes = [items[i][0] for i in final_ids]
+        dists = np.column_stack([np.abs(pts @ p.normal + p.offset) for p in sel_planes])
+        nearest = np.argmin(dists, axis=1)
+        second = np.partition(dists, 1, axis=1)[:, 1]
+        for idx, ax in enumerate(final_ids):
+            p, info = items[ax]
+            tau = float(p.distance_threshold or 0.02)
+            clean_mask = (nearest == idx) & (dists[:, idx] <= tau) & (second > 0.025)
+            if int(clean_mask.sum()) >= max(20, int(0.45 * len(p.points))):
+                try:
+                    refit = proc.fit_plane(pts[clean_mask], tau)
+                except (ValueError, np.linalg.LinAlgError):
+                    continue
+                if float(refit.normal @ p.normal) < 0:
+                    refit = proc.PlaneResult(-refit.normal, -refit.offset, refit.inlier_mask, refit.residuals)
+                r_all = np.abs(pts @ refit.normal + refit.offset)
+                inside_clean = (nearest == idx) & (r_all <= tau) & (second > 0.025)
+                if int(inside_clean.sum()) >= 20:
+                    new_p = proc.PlaneResult(refit.normal, refit.offset, inside_clean, r_all)
+                    new_p.points = pts[inside_clean].astype(np.float32)
+                    new_p.distance_threshold = tau
+                    new_p._seed_normal_std_deg = info.get('seed_normal_std_deg')
+                    new_p._seed_offset_std_mm = info.get('seed_offset_std_mm')
+                    items[ax] = (new_p, info)
     return items
 
 
