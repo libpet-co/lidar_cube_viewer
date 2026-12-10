@@ -692,3 +692,10 @@ RANSAC 和覆盖：
   - 跨批转角 MAX 均值：**`1.99° → 1.36° → 1.16°`（`-42%`）**
   - **三项全满贯达标台数（单批 `≤ 3 cm` + 跨批位 `≤ 3 cm` + 转角 `≤ 1.5°`）**：**`1/9 → 1/9 → 5/9`**（`aps003`、`aps016`、`aps015`、`aps017`、`aps020`）
 - **结论**：`mod4 + ortho3` 全面胜出，健康机与通病机均获大幅收益；待用户确认后可将 `ortho3` 与 `mod4` 一并接入 V05 界面默认开启、按需关闭。
+
+### 2026-12-10 14:26 将 `ortho3`（正交三面联合拟合）设为 V05 默认处理流程
+
+- **改动文件与开关**：`/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v04_face_selection.py`
+  - 将 `V05_PLANE_FIT_MODE` 默认值从 `''` 改为 `'ortho3'`，并在 `stats[side]['plane_fit_method']` 中记录 `'ortho3'`；
+  - V05 界面不增加额外勾选框（界面仅保留默认开启的“4 通道锯齿地面补偿”勾选框），直接作为默认提面/复验流程生效；如需对照旧版自由三面，可通过环境变量 `V05_PLANE_FIT_MODE=free` 临时切换。
+- **验证**：`python3 -m py_compile *.py` 通过（`PY_COMPILE_OK`），`test_v05_channel_bias.py` 通过 2/2。

@@ -381,7 +381,7 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
             ids = [k for k in ids if items[k][1]['confirmed']]
             faces = planes[s] = [items[k][0] for k in ids]
             refinement = []
-            fit_mode = os.environ.get('V05_PLANE_FIT_MODE', '')
+            fit_mode = os.environ.get('V05_PLANE_FIT_MODE', 'ortho3')
             if extrinsics is None and len(faces) == 3 and fit_mode == 'raw_core':
                 from v05_advanced_filter import refine_plane_set
                 raw_frames = cloud.frame_clouds.get(s, ())
@@ -421,6 +421,7 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
                             filtered_points=len(pts), plane_fit_method=(
                                 'grid_irls' if fit_mode == 'grid_irls' and refinement else
                                 'raw_core_all_frames' if fit_mode == 'raw_core' and refinement else
+                                'ortho3' if fit_mode == 'ortho3' and refinement else
                                 'coarse_filtered'),
                             plane_refinement=refinement)
             for k, entry in zip(ids, entries):
