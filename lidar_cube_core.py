@@ -511,18 +511,14 @@ def accumulate(request, progress=None, cancelled=None):
     corrected_bag_path = None
     corrected_bag_stats = None
     bias_path = os.environ.get('V05_CHANNEL_BIAS_YAML', '')
-    mod4_mode = os.environ.get('V05_MOD4_DESAWTOOTH', '')
-    mod4_enabled = mod4_mode in ('1', 'scaled')
+    mod4_enabled = os.environ.get('V05_MOD4_DESAWTOOTH') == '1'
     corrected_root = os.environ.get('V05_CORRECTED_BAG_DIR', '')
     if (bias_path or mod4_enabled) and corrected_root and request.static_mapping:
         from v05_channel_bias import (load_channel_bias, estimate_mod4_roi_bias,
-                                      ensure_roi_corrected_bag, apply_mod4_scale)
+                                      ensure_roi_corrected_bag)
         if mod4_enabled:
             bias_by_side = estimate_mod4_roi_bias(
                 request.bag, request.bounds, mounts, topics)
-            if mod4_mode == 'scaled':
-                bias_by_side = apply_mod4_scale(
-                    bias_by_side, os.environ.get('V05_MOD4_SCALE', ''))
         else:
             bias_by_side = load_channel_bias(bias_path)
         corrected_bag_path, corrected_bag_stats = ensure_roi_corrected_bag(
@@ -572,6 +568,9 @@ def accumulate(request, progress=None, cancelled=None):
         'source_bag': str(Path(request.bag).expanduser().resolve()),
         'corrected_bag': str(corrected_bag_path) if corrected_bag_path else None,
         'corrected_bag_stats': corrected_bag_stats,
+        'channel_bias_yaml': (str(Path(bias_path).expanduser().resolve())
+                              if bias_path else None),
+        'channel_bias_applied': bool(corrected_bag_path),
         'sensor_frames': sensor_frames,
         'front_from_sensor': {side: dict(translation=mount.translation.tolist(),
                                         quaternion_xyzw=mount.rotation.as_quat().tolist())

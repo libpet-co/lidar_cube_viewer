@@ -293,41 +293,9 @@ def placement_workers(count):
 
 def calibrate(previews,params,parent,progress,cancelled,log=None,on_result=None, *, parallel=False):
     # The GUI entry point is spawn-safe; library callers may opt in from a guarded main.
-    if ((os.environ.get('V05_CHANNEL_BIAS_YAML') or os.environ.get('V05_MOD4_DESAWTOOTH') in ('1', 'scaled'))
+    if ((os.environ.get('V05_CHANNEL_BIAS_YAML') or os.environ.get('V05_MOD4_DESAWTOOTH') == '1')
             and not os.environ.get('V05_CORRECTED_BAG_DIR')):
         os.environ['V05_CORRECTED_BAG_DIR'] = str(Path(parent).resolve() / 'corrected_bags')
-    saved_scale = None
-    if os.environ.get('V05_MOD4_DESAWTOOTH') == 'scaled' and not os.environ.get('V05_CHANNEL_BIAS_YAML'):
-        from v05_channel_bias import estimate_mod4_target_scale
-        emit = log if log is not None else progress
-        progress('地面锁形状 + 六包靶面估 mod4 幅值...')
-        specs = [(p.bag, valid_bounds(p.bounds), sides_for(p.slot)) for p in previews]
-        scales, scale_summary = estimate_mod4_target_scale(
-            specs,
-            s_min=float(os.environ.get('V05_MOD4_SCALE_MIN', '0.0')),
-            s_max=float(os.environ.get('V05_MOD4_SCALE_MAX', '1.0')),
-            min_rms_gain_mm=float(os.environ.get('V05_MOD4_MIN_GAIN_MM', '0.10')))
-        for side, info in scale_summary.items():
-            if info.get('applied'):
-                emit(f"mod4 幅值 · {RADAR_NAMES[side]}雷达 · {info['faces']} 面 s={info['s']:.2f}"
-                     f"(无约束 {info['s_unconstrained']:.2f}, 增益 {info.get('rms_gain_mm', 0):.3f} mm) "
-                     f"面RMS s0/s1/best={info['rms_s0_mm']}/{info['rms_s1_mm']}/{info['rms_best_mm']} mm "
-                     f"靶面mod4 s0/s1/best={info['mod4_s0_mm']}/{info['mod4_s1_mm']}/{info['mod4_best_mm']} mm")
-            else:
-                emit(f"mod4 幅值 · {RADAR_NAMES[side]}雷达 · 跳过({info.get('reason')}, "
-                     f"{info.get('faces', 0)} 面, 增益 {info.get('rms_gain_mm', 0):.3f} mm)，s={info.get('s', 0.0):.2f}")
-        saved_scale = os.environ.get('V05_MOD4_SCALE')
-        os.environ['V05_MOD4_SCALE'] = json.dumps(scales)
-    try:
-        return _calibrate_dispatch(previews,params,parent,progress,cancelled,log,on_result,parallel)
-    finally:
-        if saved_scale is not None:
-            os.environ['V05_MOD4_SCALE'] = saved_scale
-        elif os.environ.get('V05_MOD4_DESAWTOOTH') == 'scaled':
-            os.environ.pop('V05_MOD4_SCALE', None)
-
-
-def _calibrate_dispatch(previews,params,parent,progress,cancelled,log,on_result,parallel):
     if parallel:
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
@@ -349,7 +317,7 @@ def _calibrate_dispatch(previews,params,parent,progress,cancelled,log,on_result,
 
 
 def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
-    if ((os.environ.get('V05_CHANNEL_BIAS_YAML') or os.environ.get('V05_MOD4_DESAWTOOTH') in ('1', 'scaled'))
+    if ((os.environ.get('V05_CHANNEL_BIAS_YAML') or os.environ.get('V05_MOD4_DESAWTOOTH') == '1')
             and not os.environ.get('V05_CORRECTED_BAG_DIR')):
         os.environ['V05_CORRECTED_BAG_DIR'] = str(Path(parent).resolve() / 'corrected_bags')
     params = {**PARAMS, **params}
@@ -399,7 +367,12 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
             scenes[p.slot] = Scene.capture(clouds, planes)
             sources[p.slot] = dict(frames=fr, edges=pack_edges(edges),
                 faces={'initial':scenes[p.slot].metadata['faces']},
-                initial=transform_key({s: old['front'].inverse() @ old[s] for s in sides}))
+                initial=transform_key({s: old['front'].inverse() @ old[s] for s in sides}),
+                channel_bias={
+                    'yaml': clouds.provenance.get('channel_bias_yaml'),
+                    'applied': bool(clouds.provenance.get('channel_bias_applied')),
+                    'corrected_bag': clouds.provenance.get('corrected_bag'),
+                })
             _,_,axes,center,*_ = front_references[p.slot]
             if axes is None:
                 axes,center=np.eye(3),np.zeros(3)  # Empty placement has no residuals.
@@ -494,7 +467,13 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
                 on_result('bag', (p.slot, '复验', row['sensors'], row['pairs']))
             failures.extend(f'{p.slot} · {reason}' for reason in row['summary']['replay_problems'])
         inputs=[dict(slot=p.slot,bag=p.bag.name,bounds=p.bounds.tolist()) for p in previews]
-        write_yaml(stage/'batch_config.yaml',dict(params=params,cases=inputs))
+        channel_bias = {
+            'yaml': os.environ.get('V05_CHANNEL_BIAS_YAML') or None,
+            'corrected_bag_dir': os.environ.get('V05_CORRECTED_BAG_DIR') or None,
+            'enabled': bool(os.environ.get('V05_CHANNEL_BIAS_YAML')),
+        }
+        write_yaml(stage/'batch_config.yaml',dict(
+            params=params, cases=inputs, channel_bias=channel_bias))
         if not solver['accepted'] and not failures:
             failures.append(solver['reason'])
             if on_result:on_result('issue',solver['reason'])
@@ -506,7 +485,7 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
             identity=identity, validation_method='adaptive_ten_seed',
             selection=vote_record, cases=inputs, params=params, solver=solver,
             initial=initial, validation=rows, failures=failures,
-            scene_sources=sources, mount_changes=changes),
+            scene_sources=sources, mount_changes=changes, channel_bias=channel_bias),
             ensure_ascii=False, indent=2, allow_nan=False));
         if solver['accepted'] and not failures:candidate.rename(stage/'suggested_extrinsics.yaml')
         out=parent/('FLRT_V05_result_report_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'));stage.rename(out)
