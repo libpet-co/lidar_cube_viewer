@@ -511,14 +511,18 @@ def accumulate(request, progress=None, cancelled=None):
     corrected_bag_path = None
     corrected_bag_stats = None
     bias_path = os.environ.get('V05_CHANNEL_BIAS_YAML', '')
-    mod4_enabled = os.environ.get('V05_MOD4_DESAWTOOTH') == '1'
+    mod4_mode = os.environ.get('V05_MOD4_DESAWTOOTH', '')
+    mod4_enabled = mod4_mode in ('1', 'scaled')
     corrected_root = os.environ.get('V05_CORRECTED_BAG_DIR', '')
     if (bias_path or mod4_enabled) and corrected_root and request.static_mapping:
         from v05_channel_bias import (load_channel_bias, estimate_mod4_roi_bias,
-                                      ensure_roi_corrected_bag)
+                                      ensure_roi_corrected_bag, apply_mod4_scale)
         if mod4_enabled:
             bias_by_side = estimate_mod4_roi_bias(
                 request.bag, request.bounds, mounts, topics)
+            if mod4_mode == 'scaled':
+                bias_by_side = apply_mod4_scale(
+                    bias_by_side, os.environ.get('V05_MOD4_SCALE', ''))
         else:
             bias_by_side = load_channel_bias(bias_path)
         corrected_bag_path, corrected_bag_stats = ensure_roi_corrected_bag(

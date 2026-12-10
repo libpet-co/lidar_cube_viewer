@@ -293,9 +293,37 @@ def placement_workers(count):
 
 def calibrate(previews,params,parent,progress,cancelled,log=None,on_result=None, *, parallel=False):
     # The GUI entry point is spawn-safe; library callers may opt in from a guarded main.
-    if ((os.environ.get('V05_CHANNEL_BIAS_YAML') or os.environ.get('V05_MOD4_DESAWTOOTH') == '1')
+    if ((os.environ.get('V05_CHANNEL_BIAS_YAML') or os.environ.get('V05_MOD4_DESAWTOOTH') in ('1', 'scaled'))
             and not os.environ.get('V05_CORRECTED_BAG_DIR')):
         os.environ['V05_CORRECTED_BAG_DIR'] = str(Path(parent).resolve() / 'corrected_bags')
+    saved_scale = None
+    if os.environ.get('V05_MOD4_DESAWTOOTH') == 'scaled' and not os.environ.get('V05_CHANNEL_BIAS_YAML'):
+        from v05_channel_bias import estimate_mod4_target_scale
+        emit = log if log is not None else progress
+        progress('地面锁形状 + 六包靶面估 mod4 幅值...')
+        specs = [(p.bag, valid_bounds(p.bounds), sides_for(p.slot)) for p in previews]
+        scales, scale_summary = estimate_mod4_target_scale(
+            specs, s_min=float(os.environ.get('V05_MOD4_SCALE_MIN', '1.0')))
+        for side, info in scale_summary.items():
+            if info.get('applied'):
+                emit(f"mod4 幅值 · {RADAR_NAMES[side]}雷达 · {info['faces']} 面 s={info['s']:.2f}"
+                     f"(无约束 {info['s_unconstrained']:.2f}) 面RMS s0/s1/best="
+                     f"{info['rms_s0_mm']}/{info['rms_s1_mm']}/{info['rms_best_mm']} mm "
+                     f"靶面mod4 s0/s1/best={info['mod4_s0_mm']}/{info['mod4_s1_mm']}/{info['mod4_best_mm']} mm")
+            else:
+                emit(f"mod4 幅值 · {RADAR_NAMES[side]}雷达 · 未估计({info.get('reason')}, {info.get('faces', 0)} 面)，s=1")
+        saved_scale = os.environ.get('V05_MOD4_SCALE')
+        os.environ['V05_MOD4_SCALE'] = json.dumps(scales)
+    try:
+        return _calibrate_dispatch(previews,params,parent,progress,cancelled,log,on_result,parallel)
+    finally:
+        if saved_scale is not None:
+            os.environ['V05_MOD4_SCALE'] = saved_scale
+        elif os.environ.get('V05_MOD4_DESAWTOOTH') == 'scaled':
+            os.environ.pop('V05_MOD4_SCALE', None)
+
+
+def _calibrate_dispatch(previews,params,parent,progress,cancelled,log,on_result,parallel):
     if parallel:
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
@@ -317,7 +345,7 @@ def calibrate(previews,params,parent,progress,cancelled,log=None,on_result=None,
 
 
 def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
-    if ((os.environ.get('V05_CHANNEL_BIAS_YAML') or os.environ.get('V05_MOD4_DESAWTOOTH') == '1')
+    if ((os.environ.get('V05_CHANNEL_BIAS_YAML') or os.environ.get('V05_MOD4_DESAWTOOTH') in ('1', 'scaled'))
             and not os.environ.get('V05_CORRECTED_BAG_DIR')):
         os.environ['V05_CORRECTED_BAG_DIR'] = str(Path(parent).resolve() / 'corrected_bags')
     params = {**PARAMS, **params}
