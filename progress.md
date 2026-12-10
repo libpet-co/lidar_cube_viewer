@@ -807,3 +807,12 @@ RANSAC 和覆盖：
   - `aps016a`：`MAX 4.79 cm / 1.05° → 4.70 cm / 0.96°`（三台全降：`right 2.60 → 1.32 cm`、`top 1.15 → 0.54 cm` 均腰斩）；
   - `aps023`：`MAX 6.90 cm / 1.67° → 7.00 cm / 1.71°`（持平，受左雷达 3 个摆位同向系统性硬件锯齿漂移限制）。
 - **结论与待办**：`V05_QUALITY_IRLS=1` 在 4 台未达标车上 **3 胜 1 平、8/8 全通过**，验证了单面质量降权 + 跨包 IRLS 的正向价值；待在其余 5 台已达标车（`aps003 / aps016 / aps015 / aps017 / aps020`）上验证零退化后决定是否默认开启。
+
+
+### 2026-12-10 16:54 质量降权 + 跨包 IRLS 正式设为默认开启
+
+- **改动文件**：
+  - `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v04_weights.py`：`quality_discount()` 默认开启（`V05_QUALITY_IRLS` 默认 `'1'`，设为 `'0'` 可关闭）。
+  - `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v03_solver.py`：`solve_oneface()` 中 `_irls_reweight()` 跨包 IRLS 两轮精求解默认开启（`V05_QUALITY_IRLS` 默认 `'1'`，设为 `'0'` 可关闭）。
+- **验证**：`python3 -m py_compile v04_weights.py v03_solver.py v03_selection.py` 与 `test_v05_channel_bias.py`（2/2 OK）全部通过。
+- **当前正式默认全流程**：地面 `mod4` 锯齿补偿（UI 默认勾选，`min_ptp_mm=6.0`）→ ROI 累计与体素/半径滤波 → 双路径 10 种子定向 RANSAC + 投票确认 → 满 3 面 `ortho3` 强制正交精修（记录正交前直角偏差）→ 综合不确定度 + 单面质量降权（RMS / 正交前直角偏差 / 残缺摆位）→ 跨包 IRLS 两轮联合外参求解 → 锁定物理面复验门禁。

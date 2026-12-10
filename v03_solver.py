@@ -178,7 +178,7 @@ def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool
     record=dict(selected=method,accepted=False,attempts=[attempt],corner_lambda=corner_lambda,target_model='free_normals')
     try:
         poses=joint.fit_joint(caps,cancelled,sides,face_weights=weights,position_penalty=.02,geometry=geometry,corner_lambda=corner_lambda,board_model='free')
-        if os.environ.get('V05_QUALITY_IRLS') == '1':
+        if os.environ.get('V05_QUALITY_IRLS', '1') != '0':
             weights_2, irls_audit = _irls_reweight(caps, sides, poses, weights)
             if irls_audit:
                 geometry_2 = {}
