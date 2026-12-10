@@ -1,0 +1,5 @@
+*.db3
+*.npy
+*.npz
+__pycache__/
+*.pyc

@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RoboSense Airy 96 线雷达 4 通道周期锯齿与多机配置对比分析报告</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --card-border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: #f1f5f9;
+      --secondary-foreground: #334155;
+      --error: #dc2626;
+      --warning: #d97706;
+      --success: #16a34a;
+      --chart-1: #2563eb;
+      --background: #ffffff;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 20px 56px;
+      background: var(--bg);
+      color: var(--foreground);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.6;
+      font-size: 14px;
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+    header.report-header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #ffffff;
+      border-radius: 14px;
+      padding: 28px 32px;
+      margin-bottom: 22px;
+      box-shadow: 0 10px 25px rgba(15, 23, 42, 0.12);
+    }
+    header.report-header h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    header.report-header .subtitle {
+      margin: 0;
+      color: #cbd5e1;
+      font-size: 13.5px;
+    }
+    header.report-header .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px 24px;
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 12.5px;
+      color: #e2e8f0;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .kpi-label {
+      font-size: 12px;
+      color: var(--muted-foreground);
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 700;
+      line-height: 1.2;
+      margin-bottom: 4px;
+    }
+    .kpi-desc {
+      font-size: 12px;
+      color: var(--muted-foreground);
+    }
+    .text-error { color: var(--error); }
+    .text-warning { color: var(--warning); }
+    .text-success { color: var(--success); }
+    .text-primary { color: var(--primary); }
+
+    section.card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 22px 26px;
+      margin-bottom: 20px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    section.card h2 {
+      margin: 0 0 14px;
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--foreground);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--card-border);
+    }
+    section.card h2 .sec-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: #eff6ff;
+      color: var(--primary);
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    section.card h3 {
+      margin: 16px 0 8px;
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #1e293b;
+    }
+
+    .callout {
+      border-left: 4px solid var(--primary);
+      background: #eff6ff;
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 14px 0;
+      font-size: 13.5px;
+    }
+    .callout.danger {
+      border-left-color: var(--error);
+      background: #fef2f2;
+    }
+    .callout.success {
+      border-left-color: var(--success);
+      background: #f0fdf4;
+    }
+    .callout.warning {
+      border-left-color: var(--warning);
+      background: #fffbeb;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      margin: 12px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+    th, td {
+      padding: 9px 11px;
+      border-bottom: 1px solid var(--card-border);
+      text-align: left;
+    }
+    th {
+      background: #f8fafc;
+      font-weight: 600;
+      color: #334155;
+      border-top: 1px solid var(--card-border);
+    }
+    td.num, th.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    tbody tr:hover {
+      background: #f8fafc;
+    }
+    tr.row-highlight-good {
+      background: #f0fdf4;
+    }
+    tr.row-highlight-good:hover {
+      background: #dcfce7;
+    }
+    tr.row-highlight-bad {
+      background: #fff7f7;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.2px;
+      background: #f1f5f9;
+      padding: 2px 5px;
+      border-radius: 4px;
+      color: #0f172a;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .badge-err { background: #fee2e2; color: #991b1b; }
+    .badge-warn { background: #fef3c7; color: #92400e; }
+    .badge-info { background: #dbeafe; color: #1e40af; }
+
+    /* Interactive Chart Box */
+    .chart-box {
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      background: #ffffff;
+      margin: 12px 0;
+    }
+    .chart-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--card-border);
+      font-size: 12.5px;
+    }
+    .btn-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .side-btn {
+      border: none;
+      cursor: pointer;
+      padding: 5px 12px;
+      border-radius: 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: var(--secondary);
+      color: var(--secondary-foreground);
+      transition: background 0.15s, color 0.15s;
+    }
+    .side-btn:hover {
+      background: #e2e8f0;
+    }
+    .side-btn.active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+    }
+    .chart-note {
+      color: var(--muted-foreground);
+      font-size: 12.5px;
+    }
+    .svg-scroll {
+      width: 100%;
+      overflow-x: auto;
+    }
+    .svg-scroll svg {
+      width: 100%;
+      min-width: 560px;
+      max-width: 820px;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+
+    ul.clean-list {
+      margin: 8px 0;
+      padding-left: 20px;
+    }
+    ul.clean-list li {
+      margin-bottom: 6px;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+      margin-top: 10px;
+    }
+    .mini-panel {
+      background: #f8fafc;
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .mini-panel h4 {
+      margin: 0 0 8px;
+      font-size: 13.5px;
+      color: #0f172a;
+    }
+    footer {
+      text-align: center;
+      color: var(--muted-foreground);
+      font-size: 12px;
+      margin-top: 28px;
+    }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      section.card, .kpi-card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header class="report-header">
+      <h1>RoboSense Airy 96 线雷达 4 通道周期锯齿与多机配置对比分析报告</h1>
+      <p class="subtitle">跨 10 台设备（19 组采集）原始点云普查 · 5 套车（15 台雷达）网页固件与 SN 对照 · 独立 3 m 大墙面物理机理验证</p>
+      <div class="meta-row">
+        <span>生成日期：2026-12-08</span>
+        <span>项目路径：<code>lidar_cube_viewer_V05</code></span>
+        <span>雷达型号：RoboSense RS-Airy（96 线）</span>
+        <span>核心结论：<strong>SN <code>3009BF0B</code> 高危批次 + 旧版固件 <code>25110412</code> 强关联</strong></span>
+      </div>
+    </header>
+
+    <!-- KPI Cards -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">10 台设备 4 通道锯齿普查</div>
+        <div class="kpi-value text-error">7 / 10 台异常</div>
+        <div class="kpi-desc">锯齿峰峰值 <code>8–30+ mm</code>，同相位周期为 4；其余 3 台正常（<code>3–4.6 mm</code>）</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">SN 批次命中率（3009BF0B）</div>
+        <div class="kpi-value text-error">10 / 10 台命中</div>
+        <div class="kpi-desc">15 台已采配置雷达中，<code>3009BF0B</code> 前缀 100% 出现强锯齿；同车同固件非 <code>BF0B</code> 正常</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">与 V05 外参标定成败对应</div>
+        <div class="kpi-value text-success">100% 吻合</div>
+        <div class="kpi-desc">无锯齿组全部 PASS（<code>1.25–2.66 cm</code>）；强锯齿组全部卡在 <code>3.2–4.8 cm</code></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">独立 3 m 正对大墙定性</div>
+        <div class="kpi-value text-primary">实锤测距偏置 Δr<sub>c</sub></div>
+        <div class="kpi-desc"><code>ch31→32 = -37.24 mm</code>，测距补偿后 RMS <code>8.36 → 3.54 mm</code>；俯仰角模型完全失效</div>
+      </div>
+    </div>
+
+    <!-- Section 1: Geometric Schematic -->
+    <section class="card">
+      <h2><span class="sec-num">1</span>问题机理：4 通道周期锯齿几何截面原理图</h2>
+      <p style="margin-top:0;color:#334155;">
+        在雷达自身坐标系下提取场景大平面（地面或大墙面）<code>nᵀp + d = 0</code>，计算每通道的沿射线中位偏差
+        <code>B(c) = median(1000 · (nᵀpᵢ + d) / (uᵢᵀn))</code> 及相邻通道一阶差分 <code>ΔB(c) = B(c) − B(c−1)</code>。
+        异常雷达的回波落点并非随机抖动，而是<strong>每 4 根通道内（<code>4k → 4k+3</code>）单调前移，到下一个 <code>4(k+1)</code> 时悬崖式骤降 10–48 mm</strong>，将原本薄薄的平面拉厚成锯齿带，直接拉偏 40 cm 靶标平面法向与三面交点。
+      </p>
+
+      <div class="chart-box">
+        <div class="chart-toolbar">
+          <strong style="color:#0f172a;">图 1 · 4 通道周期锯齿几何截面原理图（单雷达自身坐标系）</strong>
+          <span class="chart-note">激光束打在平整大平面上的周期错层（每 4 通道骤降一次）</span>
+        </div>
+        <div class="svg-scroll">
+          <svg viewBox="0 0 680 315" aria-label="4通道锯齿几何截面示意图">
+            <defs>
+              <marker id="arrow-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--error)" />
+              </marker>
+              <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+              </marker>
+            </defs>
+
+            <!-- Band showing effective thickened plane -->
+            <rect x="442" y="26" width="84" height="250" rx="4" fill="var(--error)" fill-opacity="0.08" stroke="var(--error)" stroke-opacity="0.3" stroke-dasharray="4 3" />
+            <text x="484" y="20" text-anchor="middle" font-size="12" fill="var(--error)" font-weight="600">回波被拉厚（锯齿带）</text>
+
+            <!-- True reference plane -->
+            <line x1="484" y1="26" x2="484" y2="278" stroke="var(--foreground)" stroke-width="2" stroke-dasharray="6 4" />
+            <text x="484" y="296" text-anchor="middle" font-size="12" fill="var(--foreground)" font-weight="600">参考大平面 nᵀp + d = 0</text>
+
+            <!-- Normal vector n -->
+            <line x1="484" y1="46" x2="432" y2="46" stroke="var(--muted-foreground)" stroke-width="1.5" marker-end="url(#arrow-muted)" />
+            <text x="424" y="42" text-anchor="end" font-size="12" fill="var(--muted-foreground)">法向 n</text>
+
+            <!-- Group brackets on right -->
+            <path d="M 540 52 L 548 52 L 548 148 L 540 148" fill="none" stroke="var(--muted-foreground)" stroke-width="1.2" />
+            <text x="556" y="96" font-size="12" fill="var(--muted-foreground)">第 k 组</text>
+            <text x="556" y="113" font-size="12" fill="var(--muted-foreground)">(ch32–35)</text>
+
+            <path d="M 540 164 L 548 164 L 548 260 L 540 260" fill="none" stroke="var(--muted-foreground)" stroke-width="1.2" />
+            <text x="556" y="208" font-size="12" fill="var(--muted-foreground)">第 k+1 组</text>
+            <text x="556" y="225" font-size="12" fill="var(--muted-foreground)">(ch36–39)</text>
+
+            <!-- LiDAR origin -->
+            <rect x="28" y="132" width="66" height="44" rx="8" fill="var(--card)" stroke="var(--primary)" stroke-width="2" />
+            <text x="61" y="151" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">RS-Airy</text>
+            <text x="61" y="167" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">雷达原点</text>
+            <circle cx="94" cy="154" r="3.5" fill="var(--primary)" />
+
+            <!-- Rays & measured points -->
+            <g id="geom-rays"></g>
+
+            <!-- Cliff drop callout between ch35 and ch36 -->
+            <path d="M 516 144 C 526 154, 466 154, 454 164" fill="none" stroke="var(--error)" stroke-width="2" marker-end="url(#arrow-err)" />
+            <rect x="258" y="274" width="166" height="28" rx="4" fill="var(--card)" stroke="var(--card-border)" />
+            <text x="341" y="292" text-anchor="middle" font-size="12" fill="var(--error)" font-weight="600">逢 4k 骤降 14–27 mm</text>
+
+            <!-- Formula annotation -->
+            <text x="28" y="296" font-size="12" fill="var(--muted-foreground)">Δrᵢ = (nᵀpᵢ + d) / (uᵢᵀn)</text>
+          </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Interactive 4-device Waveform Comparison -->
+    <section class="card">
+      <h2><span class="sec-num">2</span>实测波形对比：<code>aps023</code>、<code>aps022</code>、<code>aps020</code> vs 正常对照 <code>aps_005</code></h2>
+      <p style="margin-top:0;color:#334155;">
+        点击下方左上角按钮可在 <strong>前雷达 (front) / 左雷达 (left) / 右雷达 (right)</strong> 之间实时切换。
+        重点关注 <strong>右雷达 (right)</strong>：同属 <code>aps023</code> 车辆、运行完全相同固件，其前/左雷达（SN <code>3009BF0B</code>）呈剧烈锯齿，而右雷达（SN <code>3009BEC80494</code>）与正常对照 <code>aps_005</code> 一样平缓无骤降。
+      </p>
+
+      <div class="chart-box">
+        <div class="chart-toolbar">
+          <div class="btn-group">
+            <button data-side="front" type="button" class="side-btn active">前雷达 front</button>
+            <button data-side="left" type="button" class="side-btn">左雷达 left</button>
+            <button data-side="right" type="button" class="side-btn">右雷达 right</button>
+          </div>
+          <span id="side-note" class="chart-note">实测 4 通道去趋势周期波形（mm）· 逢 4k 虚线处骤降</span>
+        </div>
+        <div class="svg-scroll">
+          <svg id="chart-4dev" viewBox="0 0 680 310" aria-label="aps023/aps022/aps020/aps005 4通道锯齿波形对比"></svg>
+        </div>
+      </div>
+
+      <div class="callout success">
+        <strong>同车控制变量关键证据（APS023）：</strong>
+        切换至「右雷达 right」可见，<code>aps023_1</code> 右雷达峰峰值仅 <code>3.8 mm</code>（与 <code>aps_005</code> 的 <code>4.6 mm</code> 同属正常水平），而同车前雷达 <code>15.9 mm</code>、左雷达 <code>10.3 mm</code> 均呈典型逢 4k 骤降。
+      </div>
+    </section>
+
+    <!-- Section 3: 5-Vehicle Config / Firmware / SN Alignment -->
+    <section class="card">
+      <h2><span class="sec-num">3</span>五套设备（15 台雷达）网页配置、SN 批次与锯齿状态全景对照</h2>
+      <p style="margin-top:0;color:#334155;">
+        数据来源：<code>APS_RoboSense_Airy_多机配置对照.md</code>（2026-12-08 读取 <code>192.168.1.201–203</code> 网页配置）与各设备实测 <code>mod4</code> 锯齿峰峰值。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>车辆</th>
+              <th>安装位</th>
+              <th>SN（序列号）</th>
+              <th><code>top_v</code></th>
+              <th><code>bot_v</code></th>
+              <th><code>bot_soft_v</code></th>
+              <th><code>motor_v</code></th>
+              <th><code>cfg_v</code></th>
+              <th class="num">运行时长</th>
+              <th class="num">实测 mod4 峰峰值</th>
+              <th>状态判定</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="row-highlight-good">
+              <td><strong>APS005（旧机）</strong></td><td>前</td><td><code>3009BFA70801</code></td>
+              <td><code>10041820</code></td><td><code>10040200</code></td><td><span class="badge badge-info">26042112</span></td><td><code>26032714</code></td><td><span class="badge badge-info">F0001700</span></td>
+              <td class="num">174 h</td><td class="num"><strong>4.30 mm</strong></td><td><span class="badge badge-ok">正常</span></td>
+            </tr>
+            <tr class="row-highlight-good">
+              <td><strong>APS005（旧机）</strong></td><td>左</td><td><code>3009BFA70843</code></td>
+              <td><code>10041820</code></td><td><code>10040200</code></td><td><span class="badge badge-info">26042112</span></td><td><code>26032714</code></td><td><span class="badge badge-info">F0001700</span></td>
+              <td class="num">175 h</td><td class="num"><strong>3.71 mm</strong></td><td><span class="badge badge-ok">正常</span></td>
+            </tr>
+            <tr class="row-highlight-good">
+              <td><strong>APS005（旧机）</strong></td><td>右</td><td><code>3009BFAD0149</code></td>
+              <td><code>10041820</code></td><td><code>10040200</code></td><td><span class="badge badge-info">26042112</span></td><td><code>26032714</code></td><td><span class="badge badge-info">F0001700</span></td>
+              <td class="num">150 h</td><td class="num"><strong>4.63 mm</strong></td><td><span class="badge badge-ok">正常</span></td>
+            </tr>
+
+            <tr class="row-highlight-bad">
+              <td><strong>APS017（新机）</strong></td><td>前</td><td><strong class="text-error"><code>3009BF0B1397</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1338 h</td><td class="num text-error"><strong>9.61–10.33 mm</strong></td><td><span class="badge badge-err">强锯齿</span></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><strong>APS017（新机）</strong></td><td>左</td><td><strong class="text-error"><code>3009BF0B0455</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1361 h</td><td class="num text-error"><strong>20.56–20.65 mm</strong></td><td><span class="badge badge-err">严重锯齿</span></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><strong>APS017（新机）</strong></td><td>右</td><td><strong class="text-error"><code>3009BF0B1216</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1362 h</td><td class="num text-error"><strong>14.23–14.89 mm</strong></td><td><span class="badge badge-err">严重锯齿</span></td>
+            </tr>
+
+            <tr class="row-highlight-bad">
+              <td><strong>APS020</strong></td><td>前</td><td><strong class="text-error"><code>3009BF0B1481</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1067 h</td><td class="num text-error"><strong>12.33–12.49 mm</strong></td><td><span class="badge badge-err">强锯齿</span></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><strong>APS020</strong></td><td>左</td><td><strong class="text-error"><code>3009BF0B0111</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1075 h</td><td class="num text-warning"><strong>7.95–8.54 mm</strong></td><td><span class="badge badge-err">锯齿</span></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><strong>APS020</strong></td><td>右</td><td><strong class="text-error"><code>3009BF0B0165</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1073 h</td><td class="num text-warning"><strong>7.56–8.18 mm</strong></td><td><span class="badge badge-err">锯齿</span></td>
+            </tr>
+
+            <tr class="row-highlight-bad">
+              <td><strong>APS022</strong></td><td>前</td><td><strong class="text-error"><code>3009BF0B1015</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1219 h</td><td class="num text-warning"><strong>7.81–8.57 mm</strong></td><td><span class="badge badge-err">锯齿</span></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><strong>APS022</strong></td><td>左</td><td><strong class="text-error"><code>3009BF0B1428</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1234 h</td><td class="num text-error"><strong>17.29–18.18 mm</strong></td><td><span class="badge badge-err">严重锯齿</span></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><strong>APS022</strong></td><td>右</td><td><code>300DBEDB0406</code></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1251 h</td><td class="num text-error"><strong>10.27–10.84 mm</strong></td><td><span class="badge badge-err">强锯齿</span></td>
+            </tr>
+
+            <tr class="row-highlight-bad">
+              <td><strong>APS023</strong></td><td>前</td><td><strong class="text-error"><code>3009BF0B1269</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1185 h</td><td class="num text-error"><strong>15.58–15.89 mm</strong></td><td><span class="badge badge-err">严重锯齿</span></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><strong>APS023</strong></td><td>左</td><td><strong class="text-error"><code>3009BF0B1176</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1194 h</td><td class="num text-error"><strong>10.27–10.77 mm</strong></td><td><span class="badge badge-err">强锯齿</span></td>
+            </tr>
+            <tr class="row-highlight-good">
+              <td><strong>APS023</strong></td><td><strong>右</strong></td><td><strong class="text-success"><code>3009BEC80494</code></strong></td>
+              <td><code>10041500</code></td><td><code>10030A00</code></td><td><span class="badge badge-warn">25110412</span></td><td><code>25050714</code></td><td><code>F0001012</code></td>
+              <td class="num">1557 h</td><td class="num text-success"><strong>3.81–4.92 mm</strong></td><td><span class="badge badge-ok">同车唯一正常</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="two-col">
+        <div class="mini-panel">
+          <h4>已排除的非根因配置项</h4>
+          <ul class="clean-list">
+            <li>五套车完全一致：<code>ReMode=0</code>（Strongest）、<code>360°</code> 视场、<code>600 RPM</code>、<code>E2E-L4 Locked</code>、<code>TFilLvl=4</code>、<code>OpM=1</code>、<code>TriggerMode=0</code>。</li>
+            <li>与锯齿无关的差异项：<code>DstIp</code>（仅 APS017 为 .103）、<code>ImuCtrl</code>（APS020/022/023 与 APS005 相同）、<code>MPort1</code>、<code>GroupSelect</code>、<code>PulseWidth</code>。</li>
+            <li>原始点云解码检查确认：<code>return_type</code> 全为 <code>0</code>，球坐标误差 <code>0.000 mm</code>，光学中心偏移 <code>bz ≈ 38–40 mm</code> 与独立 <code>0.01°</code> 出厂垂直角表均正常加载。</li>
+          </ul>
+        </div>
+        <div class="mini-panel">
+          <h4>锁定的两大核心嫌疑变量</h4>
+          <ul class="clean-list">
+            <li><strong>SN 高危批次 <code>3009BF0Bxxxx</code></strong>：10/10 台全部中招；而 <code>APS023</code> 同车同旧固件下，<code>3009BEC80494</code>（右，1557 h）完全正常。</li>
+            <li><strong>固件版本断层</strong>：全正常的 <code>APS005</code> 运行 2026-04 新版固件（<code>bot_soft_v=26042112</code>、<code>top_v=10041820</code>、<code>bot_v=10040200</code>、<code>motor_v=26032714</code>、<code>cfg_v=F0001700</code>）；4 台问题车（<code>APS017/020/022/023</code>）均停留在同一套 2025-11-04 旧版固件（<code>bot_soft_v=25110412</code>、<code>top_v=10041500</code>、<code>bot_v=10030A00</code>、<code>motor_v=25050714</code>、<code>cfg_v=F0001012</code>）。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: 10-Machine / 19-Dataset Full Scan -->
+    <section class="card">
+      <h2><span class="sec-num">4</span>跨 10 台设备（19 组采集）4 通道周期锯齿普查全表</h2>
+      <p style="margin-top:0;color:#334155;">
+        所有设备均按统一口径在独立地面大平面（前 2 帧）统计 <code>ch % 4 ∈ {0, 1, 2, 3}</code> 去趋势峰峰值 <code>mod4_ptp</code>（mm）。可见无锯齿组与强锯齿组和 V05 外参标定成败呈 <strong>100% 一一对应</strong>。
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>分组</th>
+              <th>设备（采集批）</th>
+              <th class="num">前雷达 <code>front</code></th>
+              <th class="num">左雷达 <code>left</code></th>
+              <th class="num">右雷达 <code>right</code></th>
+              <th>对应 V05 自由三面标定表现</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="row-highlight-good">
+              <td><span class="badge badge-ok">正常组（3 台）</span></td><td><strong><code>aps_005</code></strong></td>
+              <td class="num">4.30 mm</td><td class="num">3.71 mm</td><td class="num">4.63 mm</td><td><strong>1.25 cm（最优）</strong></td>
+            </tr>
+            <tr class="row-highlight-good">
+              <td><span class="badge badge-ok">正常组</span></td><td><strong><code>aps003_1 / _2</code></strong></td>
+              <td class="num">4.07 / 4.15 mm</td><td class="num">3.17 / 3.55 mm</td><td class="num">3.78 / 3.49 mm</td><td><strong>2.48–2.66 cm（2/2 全 PASS）</strong></td>
+            </tr>
+            <tr class="row-highlight-good">
+              <td><span class="badge badge-ok">正常组</span></td><td><strong><code>aps016_1 / _2</code></strong></td>
+              <td class="num">3.75 / 3.59 mm</td><td class="num">2.87 / 3.25 mm</td><td class="num">5.63 / 7.96 mm</td><td><strong>2.03–2.13 cm（2/2 全 PASS）</strong></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><span class="badge badge-err">通病组（7 台）</span></td><td><strong><code>aps012 / _2</code></strong></td>
+              <td class="num text-error"><strong>30.37 / 27.59 mm</strong></td><td class="num">6.62 / 7.12 mm</td><td class="num">5.72 / 5.72 mm</td><td>3.87–4.55 cm（未达标）</td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><span class="badge badge-err">通病组</span></td><td><strong><code>aps015_1 / _2</code></strong></td>
+              <td class="num text-error"><strong>10.62 / 11.31 mm</strong></td><td class="num text-error"><strong>16.49 / 15.99 mm</strong></td><td class="num text-error"><strong>13.36 / 12.58 mm</strong></td><td>—</td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><span class="badge badge-err">通病组</span></td><td><strong><code>aps016a_1 / _2</code></strong></td>
+              <td class="num text-error"><strong>11.48 / 11.48 mm</strong></td><td class="num text-error"><strong>13.09 / 11.11 mm</strong></td><td class="num text-error"><strong>14.14 / 13.66 mm</strong></td><td>—（与 <code>aps016</code> 形成强对照）</td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><span class="badge badge-err">通病组</span></td><td><strong><code>aps017 / _2</code></strong></td>
+              <td class="num text-error"><strong>10.33 / 9.61 mm</strong></td><td class="num text-error"><strong>20.65 / 20.56 mm</strong></td><td class="num text-error"><strong>14.89 / 14.23 mm</strong></td><td>3.84–4.75 cm（未达标）</td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><span class="badge badge-err">通病组</span></td><td><strong><code>aps020_1 / _2</code></strong></td>
+              <td class="num text-error"><strong>12.33 / 12.49 mm</strong></td><td class="num text-warning"><strong>8.54 / 7.95 mm</strong></td><td class="num text-warning"><strong>8.18 / 7.56 mm</strong></td><td>3.82–4.33 cm（未达标）</td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><span class="badge badge-err">通病组</span></td><td><strong><code>aps022_1 / _2</code></strong></td>
+              <td class="num text-warning"><strong>7.81 / 8.57 mm</strong></td><td class="num text-error"><strong>17.29 / 18.18 mm</strong></td><td class="num text-error"><strong>10.27 / 10.84 mm</strong></td><td>4.15–4.42 cm（未达标）</td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><span class="badge badge-err">通病组</span></td><td><strong><code>aps023_1 / _2</code></strong></td>
+              <td class="num text-error"><strong>15.89 / 15.58 mm</strong></td><td class="num text-error"><strong>10.27 / 10.77 mm</strong></td><td class="num text-success"><strong>3.81 / 4.92 mm</strong></td><td>3.22–3.32 cm（未达标）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Section 5: Large Wall Validation & Consistency -->
+    <section class="card">
+      <h2><span class="sec-num">5</span>独立 3 m 大墙面物理机理验证与软件兜底边界</h2>
+      <p style="margin-top:0;color:#334155;">
+        使用独立脚本 <code>v05_estimate_wall_channel_bias.py</code> 对单雷达正对大墙数据（<code>right_6s</code> 覆盖 <code>2.71 m × 1.55 m</code>、<code>left_6s</code> 覆盖 <code>2.96 m × 1.66 m</code>，平均入射余弦 <code>0.946 / 0.967</code>）进行测距零偏模型（Δr<sub>c</sub>）与俯仰角偏差模型（Δθ<sub>c</sub>）对照验证：
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>雷达（大墙数据）</th>
+              <th>模型假设</th>
+              <th class="num">累计 RMS（修正前 → 后）</th>
+              <th class="num">累计 P95（修正前 → 后）</th>
+              <th class="num">最大相邻跳变（修正前 → 后）</th>
+              <th>验证结论</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="row-highlight-good">
+              <td><strong><code>right_6s</code></strong></td>
+              <td>固定测距零偏 Δr<sub>c</sub></td>
+              <td class="num"><strong>8.357 → 3.539 mm</strong></td>
+              <td class="num"><strong>17.539 → 6.907 mm</strong></td>
+              <td class="num"><strong>37.24 → 0.78 mm</strong></td>
+              <td><span class="badge badge-ok">高度吻合（降至正常水平）</span></td>
+            </tr>
+            <tr class="row-highlight-good">
+              <td><strong><code>left_6s</code></strong></td>
+              <td>固定测距零偏 Δr<sub>c</sub></td>
+              <td class="num"><strong>10.481 → 5.813 mm</strong></td>
+              <td class="num"><strong>20.368 → 12.646 mm</strong></td>
+              <td class="num"><strong>32.51 → 1.21 mm</strong></td>
+              <td><span class="badge badge-ok">显著改善</span></td>
+            </tr>
+            <tr class="row-highlight-bad">
+              <td><code>right_6s</code> / <code>left_6s</code></td>
+              <td>俯仰角偏差 Δθ<sub>c</sub></td>
+              <td class="num text-error">8.357 → 12.409 / 10.481 → 15.759 mm</td>
+              <td class="num text-error">17.539 → 24.424 / 20.368 → 32.016 mm</td>
+              <td class="num text-error">修正后 55.81 / 41.81 mm</td>
+              <td><span class="badge badge-err">完全证伪（需 -19.8° 荒谬角度）</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout warning">
+        <strong>关于短期“软件反锯齿兜底”的一致性结论：</strong>
+        <ul class="clean-list" style="margin-bottom:0;">
+          <li><strong>波形相位高度一致，但幅度差异极大</strong>：不仅不同雷达间差异大（<code>3–30+ mm</code>），同一雷达内部不同 4 通道组幅度也呈跳跃式波动（例如大墙 <code>left</code> 的 <code>ch44–47</code> 仅 <code>7.9 mm</code>，相邻 <code>ch48–51</code> 立刻飙到 <code>31.8 mm</code>）。因此<strong>不能</strong>写死全局 4 参数反锯齿公式。</li>
+          <li><strong>同一台雷达跨时间极稳定</strong>：如 <code>aps017</code> vs <code>aps017_2</code>（<code>20.65</code> vs <code>20.56 mm</code>），具备“一机一表（逐雷达 96 通道大墙去趋势 LUT）”做短期应急兜底的可行性；正式启用前只需补做<strong>同雷达双距离大墙一致性验证</strong>与<strong>同机 V05 闭环验证</strong>。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Section 6: Root Cause & Action Plan -->
+    <section class="card">
+      <h2><span class="sec-num">6</span>物理根因推测（4 通道分时复用机制）与下一步行动建议</h2>
+      <p style="margin-top:0;color:#334155;">
+        综合 4 项实测硬约束——<strong>① 严格 4 通道周期且相位 100% 统一（<code>0 → 1 → 2 → 3</code> 单调爬升、逢 <code>4k</code> 骤降）</strong>、
+        <strong>② 实锤发生在测距方向 Δr<sub>c</sub></strong>（正对 3 m 大墙跳变 <code>-37.24 mm</code>）、
+        <strong>③ 对应往返时间差仅百皮秒级</strong>（按光速 <code>Δr = c·Δt / 2</code>，<code>15 mm ≈ 100 ps</code>、<code>30 mm ≈ 200 ps</code>）、
+        <strong>④ 强绑定 <code>3009BF0B</code> 批次与旧固件 <code>25110412</code></strong>——结合 RS-Airy 的 <strong>96 线（<code>24 × 4</code>）数字化 VCSEL + SPAD-SoC</strong> 架构，最可能的工程机理猜想如下（待固件试刷与 FAE 确认）：
+      </p>
+
+      <div class="two-col">
+        <div class="mini-panel">
+          <h4>猜想 1（主猜想）：4 通道分时复用（TDM）时序 / TDC 校准未生效</h4>
+          <ul class="clean-list">
+            <li><strong>分组错峰打光架构</strong>：96 线雷达为降低瞬时功耗与相邻通道光学/电学串扰，硬件上通常将每 4 个相邻通道划为一个发射/读出子组，共用驱动或 TDC（时间数字转换器）读出链路，按 <code>Phase 0 → 1 → 2 → 3</code> 顺序分时复用打光。</li>
+            <li><strong>百皮秒级相位延迟暴露</strong>：若组内 4 路的 PCB 走线长度、开关管响应或 TDC 触发相位存在每路 <code>50–100 ps</code> 的逐级递增延迟，未经校准的裸测距就会天然呈现 <code>0 &lt; 1 &lt; 2 &lt; 3</code> 爬升、跨组 <code>4k</code> 瞬间归零的锯齿波。</li>
+            <li><strong>固件/批次触发原因</strong>：正常雷达出厂时通过固件内的逐通道测距零偏表（Range Offset LUT）或 4 相位时序补偿将该 <code>100–200 ps</code> 延迟扣平；但在 <code>3009BF0B</code> 批次与旧版固件 <code>25110412</code>（<code>top_v=10041500 / bot_v=10030A00 / cfg_v=F0001012</code>）下，可能因固件补偿逻辑变更、补偿表未加载或出厂校准缺失，导致 4 相位延迟直接裸露。</li>
+          </ul>
+        </div>
+        <div class="mini-panel">
+          <h4>猜想 2 &amp; 3（电路与模组叠加因素）</h4>
+          <ul class="clean-list">
+            <li><strong>猜想 2 · 4 路共用 VCSEL 驱动连续放电压降（IR Drop / Walk Error）</strong>：若每 4 路激光器共用一颗驱动芯片或储能电容，在微秒级间隔内按 <code>0 → 1 → 2 → 3</code> 连续放电——第 <code>0</code> 路电压最满、脉冲上升沿最陡、触发最快（测距偏近，残差最负）；第 <code>1 → 2 → 3</code> 路电压微降导致脉冲开启延迟逐级增加几十到上百皮秒（测距逐级偏远）；切到下一组 <code>4k</code> 时储能恢复复位，产生悬崖骤降。这也能解释为何同一雷达内不同 4 通道组幅度跳跃波动（如大墙 <code>left</code> 的 <code>ch44–47</code> 仅 <code>7.9 mm</code>，隔壁 <code>ch48–51</code> 飙到 <code>31.8 mm</code>）。</li>
+            <li><strong>猜想 3 · 芯片子阵列边界叠加（<code>ch35→36</code>）</strong>：<code>APS017</code> 在 <code>ch35→36</code> 同步出现强度 <code>intensity</code> 突跳（左 <code>110→136</code>、右 <code>94→117</code>），提示该处叠加了发射/接收子阵列分区边界；但模组边界仅解释单处台阶，每 4 通道重复一次的主因仍是 TDM 时序/驱动机制。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout" style="margin-top:14px;">
+        <strong>立即可执行的 3 步闭环动作（面向硬件 / 速腾 FAE）：</strong>
+        <ul class="clean-list" style="margin-bottom:0;">
+          <li><strong>① 固件升级试刷验证（最高优先级，一锤区分固件 vs 硬件）</strong>：向速腾 FAE 获取 <code>APS005</code> 同款新固件（<code>top_v=10041820 / bot_soft_v=26042112 / cfg_v=F0001700</code>），挑 1 台 <code>3009BF0B</code> 问题雷达升级测试——若刷后锯齿消失，即实锤猜想 1（固件补偿问题），全批升固件即可根治；若锯齿仍在，即实锤 <code>3009BF0B</code> 硬件批次出厂校准或驱动电路差异，按 SN 批次返厂重标/换货。</li>
+          <li><strong>② 补全剩余设备 SN 与固件表</strong>：补抄 <code>APS003</code>、<code>APS016</code>（正常）与 <code>APS016a</code>、<code>APS012</code>（异常）的网页配置，彻底闭环批次界线。</li>
+          <li><strong>③ 短期应急兜底</strong>：若固件/返厂周期长，对问题车采集双距离大墙数据，验证通过后用 <code>v05_estimate_wall_channel_bias.py</code> 生成一机一表 YAML 喂给 V05。</li>
+        </ul>
+      </div>
+    </section>
+
+    <footer>
+      CalibrationTools V05 · RoboSense Airy 4 通道周期锯齿诊断报告 · 2026-12-08
+    </footer>
+  </div>
+
+  <script>
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    function svgEl(tag, attrs, text) {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    // 1. Build Geometric Cross-Section Schematic (from conversation 3)
+    (function buildGeom() {
+      const g = document.getElementById('geom-rays');
+      const ox = 94, oy = 154, planeX = 484;
+      const channels = [
+        { ch: 32, mod: 0, y: 60,  dx: -34, label: 'ch32 (4k) 偏短' },
+        { ch: 33, mod: 1, y: 88,  dx: -4,  label: 'ch33 (4k+1)' },
+        { ch: 34, mod: 2, y: 116, dx: +18, label: 'ch34 (4k+2)' },
+        { ch: 35, mod: 3, y: 144, dx: +30, label: 'ch35 (4k+3) 偏长' },
+        { ch: 36, mod: 0, y: 172, dx: -34, label: 'ch36 (4k) 骤降!' },
+        { ch: 37, mod: 1, y: 200, dx: -4,  label: 'ch37 (4k+1)' },
+        { ch: 38, mod: 2, y: 228, dx: +18, label: 'ch38 (4k+2)' },
+        { ch: 39, mod: 3, y: 256, dx: +30, label: 'ch39 (4k+3)' },
+      ];
+
+      const ptsStr = channels.map(c => `${planeX + c.dx},${c.y}`).join(' ');
+      g.appendChild(svgEl('polyline', {
+        points: ptsStr,
+        fill: 'none',
+        stroke: 'var(--error)',
+        'stroke-width': '2',
+        'stroke-opacity': '0.75',
+      }));
+
+      channels.forEach(c => {
+        const px = planeX + c.dx;
+        const isDrop = c.mod === 0;
+        const color = isDrop ? 'var(--error)' : (c.mod === 3 ? 'var(--warning)' : 'var(--chart-1)');
+        g.appendChild(svgEl('line', {
+          x1: ox, y1: oy, x2: px, y2: c.y,
+          stroke: color,
+          'stroke-width': isDrop ? '1.6' : '1.1',
+          'stroke-opacity': isDrop ? '0.85' : '0.45',
+        }));
+        g.appendChild(svgEl('line', {
+          x1: planeX, y1: c.y, x2: px, y2: c.y,
+          stroke: color,
+          'stroke-width': '2.5',
+        }));
+        g.appendChild(svgEl('circle', {
+          cx: px, cy: c.y, r: isDrop ? '4.5' : '3.8',
+          fill: color,
+          stroke: 'var(--background)',
+          'stroke-width': '1',
+        }));
+        g.appendChild(svgEl('text', {
+          x: 248, y: c.y + 4,
+          'text-anchor': 'end',
+          'font-size': '12',
+          fill: isDrop ? 'var(--error)' : 'var(--muted-foreground)',
+          'font-weight': isDrop ? '600' : '400',
+        }, c.label));
+      });
+    })();
+
+    // 2. Build Interactive 4-Device Waveform Comparison (aps023 / aps022 / aps020 / aps_005)
+    (function buildCompare4Dev() {
+      const DATA = {
+        front: {
+          note: '前雷达：aps023 (15.9 mm) 与 aps020 (12.3 mm) 锯齿最明显，aps_005 正常',
+          series: [
+            { name: 'aps023_1', ptp: '15.9 mm', color: 'var(--error)',   pattern: [-10.0, -0.3, +5.9, +4.1] },
+            { name: 'aps020_1', ptp: '12.3 mm', color: 'var(--warning)', pattern: [ -7.9, -2.0, +4.4, +3.8] },
+            { name: 'aps022_1', ptp: '7.8 mm',  color: 'var(--chart-1)', pattern: [ -4.5, -0.9, +3.3, +1.0] },
+            { name: 'aps_005 正常', ptp: '4.3 mm', color: 'var(--success)', pattern: [ +0.8, +1.6, +0.4, -2.7] },
+          ],
+        },
+        left: {
+          note: '左雷达：aps022 (17.3 mm) 锯齿最剧烈，aps023/aps020 均在 8–10 mm',
+          series: [
+            { name: 'aps022_1', ptp: '17.3 mm', color: 'var(--error)',   pattern: [-10.9,  0.0, +3.7, +6.4] },
+            { name: 'aps023_1', ptp: '10.3 mm', color: 'var(--warning)', pattern: [ -5.7, +0.1, +4.5, +1.9] },
+            { name: 'aps020_1', ptp: '8.5 mm',  color: 'var(--chart-1)', pattern: [ -5.8, -0.4, +2.8, +2.6] },
+            { name: 'aps_005 正常', ptp: '3.7 mm', color: 'var(--success)', pattern: [ +0.8, +0.6, +0.9, -2.8] },
+          ],
+        },
+        right: {
+          note: '右雷达：aps022 (10.3 mm) 与 aps020 (8.2 mm) 有锯齿，aps023 右雷达正常 (3.8 mm)',
+          series: [
+            { name: 'aps022_1', ptp: '10.3 mm', color: 'var(--error)',   pattern: [ -5.6, -3.0, +4.6, +3.0] },
+            { name: 'aps020_1', ptp: '8.2 mm',  color: 'var(--warning)', pattern: [ -4.9, +0.3, +3.2, +1.9] },
+            { name: 'aps023_1', ptp: '3.8 mm',  color: 'var(--chart-1)', pattern: [ -2.3, -0.4, +1.5, +1.1] },
+            { name: 'aps_005 正常', ptp: '4.6 mm', color: 'var(--success)', pattern: [ -1.1, +0.9, +2.4, -2.2] },
+          ],
+        },
+      };
+
+      const svg = document.getElementById('chart-4dev');
+      const noteEl = document.getElementById('side-note');
+      const btns = document.querySelectorAll('.side-btn');
+
+      function render(side) {
+        const cfg = DATA[side];
+        noteEl.textContent = cfg.note;
+        btns.forEach(b => b.classList.toggle('active', b.dataset.side === side));
+
+        svg.innerHTML = '';
+        const left = 54, right = 652, top = 34, bottom = 248;
+        const yMin = -14, yMax = 10;
+        const xOf = i => left + (i / 11) * (right - left);
+        const yOf = v => top + ((yMax - v) / (yMax - yMin)) * (bottom - top);
+
+        [-12, -8, -4, 0, 4, 8].forEach(val => {
+          const y = yOf(val);
+          svg.appendChild(svgEl('line', {
+            x1: left, y1: y, x2: right, y2: y,
+            stroke: val === 0 ? 'var(--foreground)' : 'var(--card-border)',
+            'stroke-width': val === 0 ? '1.3' : '1',
+            'stroke-dasharray': val === 0 ? '5 3' : 'none',
+            'stroke-opacity': val === 0 ? '0.6' : '0.9',
+          }));
+          svg.appendChild(svgEl('text', {
+            x: left - 8, y: y + 4,
+            'text-anchor': 'end',
+            'font-size': '12',
+            fill: 'var(--muted-foreground)',
+          }, `${val > 0 ? '+' : ''}${val}`));
+        });
+
+        [0, 4, 8].forEach(i => {
+          const x = xOf(i);
+          svg.appendChild(svgEl('line', {
+            x1: x, y1: top, x2: x, y2: bottom,
+            stroke: 'var(--error)',
+            'stroke-width': '1',
+            'stroke-dasharray': '3 3',
+            'stroke-opacity': '0.35',
+          }));
+        });
+
+        for (let i = 0; i < 12; i++) {
+          const ch = 32 + i;
+          const is4k = ch % 4 === 0;
+          svg.appendChild(svgEl('text', {
+            x: xOf(i), y: bottom + 18,
+            'text-anchor': 'middle',
+            'font-size': '12',
+            fill: is4k ? 'var(--error)' : 'var(--muted-foreground)',
+            'font-weight': is4k ? '600' : '400',
+          }, `ch${ch}`));
+        }
+
+        svg.appendChild(svgEl('text', {
+          x: left, y: 18,
+          'font-size': '12',
+          fill: 'var(--muted-foreground)',
+        }, '去趋势沿射线偏差 B(c) (mm)'));
+
+        [...cfg.series].reverse().forEach(s => {
+          const pts = [];
+          for (let i = 0; i < 12; i++) {
+            pts.push([xOf(i), yOf(s.pattern[i % 4])]);
+          }
+          const isNormal = s.name.includes('005');
+          svg.appendChild(svgEl('polyline', {
+            points: pts.map(p => p.join(',')).join(' '),
+            fill: 'none',
+            stroke: s.color,
+            'stroke-width': isNormal ? '2' : '2.3',
+            'stroke-dasharray': isNormal ? '5 3' : 'none',
+          }));
+          pts.forEach(([x, y], i) => {
+            svg.appendChild(svgEl('circle', {
+              cx: x, cy: y,
+              r: (!isNormal && i % 4 === 0) ? '4' : '3',
+              fill: s.color,
+            }));
+          });
+        });
+
+        const legendY = 294;
+        const xs = [44, 206, 368, 524];
+        cfg.series.forEach((s, idx) => {
+          const isNormal = s.name.includes('005');
+          svg.appendChild(svgEl('line', {
+            x1: xs[idx], y1: legendY - 4,
+            x2: xs[idx] + 16, y2: legendY - 4,
+            stroke: s.color,
+            'stroke-width': '2.5',
+            'stroke-dasharray': isNormal ? '4 2' : 'none',
+          }));
+          svg.appendChild(svgEl('text', {
+            x: xs[idx] + 22, y: legendY,
+            'font-size': '12',
+            fill: 'var(--foreground)',
+          }, `${s.name} (${s.ptp})`));
+        });
+      }
+
+      btns.forEach(b => b.addEventListener('click', () => render(b.dataset.side)));
+      render('front');
+    })();
+  </script>
+</body>
+</html>
