@@ -291,6 +291,35 @@ def _select_sensor_faces(points, axes, active_axes, margin_ratio=1.12):
                 best_combo = found_combo
                 break
 
+    orig_planes = {ax: best_combo[ax][0] for ax in best_combo}
+
+    # Edge-stripping & strict nearest-plane ownership refit across selected faces
+    if len(best_combo) >= 2 and len(points) >= 20:
+        pts_all = np.asarray(points, dtype=np.float64)
+        sel_axes = sorted(best_combo)
+        sel_planes = [best_combo[a][0] for a in sel_axes]
+        dists = np.column_stack([np.abs(pts_all @ p.normal + p.offset) for p in sel_planes])
+        nearest = np.argmin(dists, axis=1)
+        second = np.partition(dists, 1, axis=1)[:, 1]
+        for idx, ax in enumerate(sel_axes):
+            p, sc = best_combo[ax]
+            tau = float(p.distance_threshold or 0.02)
+            clean_mask = (nearest == idx) & (dists[:, idx] <= tau) & (second > 0.030)
+            if int(clean_mask.sum()) >= max(20, int(0.45 * len(p.points))):
+                try:
+                    refit = proc.fit_plane(pts_all[clean_mask], tau)
+                except (ValueError, np.linalg.LinAlgError):
+                    continue
+                if float(refit.normal @ p.normal) < 0:
+                    refit = proc.PlaneResult(-refit.normal, -refit.offset, refit.inlier_mask, refit.residuals)
+                r_all = np.abs(pts_all @ refit.normal + refit.offset)
+                inside_clean = (nearest == idx) & (r_all <= tau) & (second > 0.030)
+                if int(inside_clean.sum()) >= 20:
+                    new_p = proc.PlaneResult(refit.normal, refit.offset, inside_clean, r_all)
+                    new_p.points = pts_all[inside_clean].astype(np.float32)
+                    new_p.distance_threshold = tau
+                    best_combo[ax] = (new_p, sc)
+
     items = []
     for axis in range(3):
         if axis not in active_axes:
@@ -313,8 +342,9 @@ def _select_sensor_faces(points, axes, active_axes, margin_ratio=1.12):
             continue
 
         chosen_plane, chosen_score = best_combo[axis]
+        orig_plane = orig_planes[axis]
         # Runner-up among other candidates on this same axis
-        others = [s for p, s in cands if p is not chosen_plane]
+        others = [s for p, s in cands if p is not orig_plane]
         runner_score = max(others) if others else 0.0
         ratio = (chosen_score / runner_score) if runner_score > 1e-6 else float('inf')
 
@@ -324,7 +354,7 @@ def _select_sensor_faces(points, axes, active_axes, margin_ratio=1.12):
         if runner_score > 0.0 and ratio < margin_ratio:
             # Check if the runner-up is also trihedrally compatible with the other selected faces
             other_planes = [best_combo[a][0] for a in best_combo if a != axis]
-            runner_plane = next(p for p, s in cands if s == runner_score and p is not chosen_plane)
+            runner_plane = next(p for p, s in cands if s == runner_score and p is not orig_plane)
             if _trihedral_ok(other_planes + [runner_plane]):
                 confirmed = False
                 reasons.append(f'竞争面得分过于接近（最优/次优 = {ratio:.2f} < {margin_ratio:.2f}）')
@@ -338,24 +368,30 @@ def _select_sensor_faces(points, axes, active_axes, margin_ratio=1.12):
         chosen_plane._seed_normal_std_deg = 0.0
         chosen_plane._seed_offset_std_mm = 0.0
         stab = _plane_stability(chosen_plane)
-        stab['seed_normal_std_deg'] = 0.0
-        stab['seed_offset_std_mm'] = 0.0
+        strip_std_n = stab.get('leave_one_scanline_normal_std_deg') or 0.0
+        strip_std_d = stab.get('leave_one_scanline_offset_std_mm') or 0.0
+        strip_max_d = stab.get('leave_one_scanline_offset_max_mm') or 0.0
+        band_std_d = stab.get('channel_plane_offset_std_mm') or 0.0
+        u_det_seed = float(max(strip_max_d, 2.0 * strip_std_d))
+        u_det_ref = float(band_std_d)
+        stab['seed_normal_std_deg'] = float(strip_std_n)
+        stab['seed_offset_std_mm'] = float(strip_std_d)
         info = dict(
             votes=votes,
             runnerup_votes=runner_votes,
             winning_seeds=list(range(votes)),
             confirmed=confirmed,
-            u_seed_mm=0.0,
-            u_ref_mm=0.0,
+            u_seed_mm=u_det_seed,
+            u_ref_mm=u_det_ref,
             reasons=reasons,
             score=round(chosen_score, 2),
             runnerup_score=round(runner_score, 2),
             margin_ratio=round(ratio, 3) if np.isfinite(ratio) else None,
             seed_count=1,
-            seed_normal_std_deg=0.0,
-            seed_offset_std_mm=0.0,
-            seed_normal_p95_deg=0.0,
-            seed_offset_p95_mm=0.0,
+            seed_normal_std_deg=float(strip_std_n),
+            seed_offset_std_mm=float(strip_std_d),
+            seed_normal_p95_deg=float(stab.get('leave_one_scanline_normal_max_deg') or 0.0),
+            seed_offset_p95_mm=float(strip_max_d),
             stability=stab,
         )
         items.append((chosen_plane, info))
