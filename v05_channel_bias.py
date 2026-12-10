@@ -415,14 +415,18 @@ def _face_mod4_ptp(P, U, D, C, s):
     return buckets
 
 
-def estimate_mod4_target_scale(bag_specs, s_min=1.0, s_max=3.0, s_step=0.05,
-                               min_faces=2, max_frames=15):
-    """Estimate one amplitude factor s per Airy radar for floor-shaped mod4 bias.
+def estimate_mod4_target_scale(bag_specs, s_min=0.0, s_max=1.0, s_step=0.05,
+                               min_faces=4, min_rms_gain_mm=0.10, max_frames=15):
+    """Estimate one amplitude factor s in [s_min, s_max] per Airy radar for floor-shaped mod4 bias.
 
     b_c = s * delta_floor[c % 4]; the 4-phase shape delta_floor comes from each bag's
     own floor (estimate_mod4_roi_bias), and s is chosen by jointly refitting every
     target face across all bags to minimise the face-equal-weighted mean squared
-    plane residual. Radars skipped by the floor ptp guard receive no scale.
+    plane residual.
+    Guards:
+      - s_max=1.0 (attenuate-only): never amplifies floor shape beyond 1x.
+      - min_faces=4: skips scaling (falls back to s=0.0) on weak-coverage radars.
+      - min_rms_gain_mm=0.10: falls back to s=0.0 when RMS improvement over s=0 is flat noise.
     """
     faces = {}
     for bag_path, bounds, sides in bag_specs:
@@ -458,11 +462,13 @@ def estimate_mod4_target_scale(bag_specs, s_min=1.0, s_max=3.0, s_step=0.05,
                     continue
                 faces.setdefault(side, []).append((xyz[ok], U[ok], delta[ok], ch[ok]))
 
-    grid = np.round(np.arange(0.0, s_max + 1e-9, s_step), 4)
+    grid_hi = max(s_max, 1.0)
+    grid = np.round(np.arange(0.0, grid_hi + 1e-9, s_step), 4)
     scales, summary = {}, {}
     for side, flist in sorted(faces.items()):
         if len(flist) < min_faces:
-            summary[side] = dict(applied=False, reason='too_few_faces', faces=len(flist))
+            scales[side] = 0.0
+            summary[side] = dict(applied=False, reason='too_few_faces', faces=len(flist), s=0.0)
             continue
         cost = np.zeros(len(grid))
         for P, U, D, _ in flist:
@@ -486,9 +492,20 @@ def estimate_mod4_target_scale(bag_specs, s_min=1.0, s_max=3.0, s_step=0.05,
         def rms_at(s):
             return round(1000.0 * float(np.sqrt(cost[int(np.argmin(np.abs(grid - s)))])), 3)
 
+        rms_s0 = rms_at(0.0)
+        rms_best = rms_at(best)
+        rms_gain = round(rms_s0 - rms_best, 3)
+        guard_reason = ''
+        if rms_gain < min_rms_gain_mm:
+            best = 0.0
+            rms_best = rms_s0
+            guard_reason = f'flat_rms_gain<{min_rms_gain_mm}mm'
+
         scales[side] = best
-        summary[side] = dict(applied=True, faces=len(flist), s=best, s_unconstrained=unconstrained,
-                             rms_s0_mm=rms_at(0.0), rms_s1_mm=rms_at(1.0), rms_best_mm=rms_at(best),
+        summary[side] = dict(applied=best > 0.0, reason=guard_reason,
+                             faces=len(flist), s=best, s_unconstrained=unconstrained,
+                             rms_s0_mm=rms_s0, rms_s1_mm=rms_at(1.0), rms_best_mm=rms_best,
+                             rms_gain_mm=rms_gain,
                              mod4_s0_mm=pooled_ptp(0.0), mod4_s1_mm=pooled_ptp(1.0),
                              mod4_best_mm=pooled_ptp(best))
     return scales, summary

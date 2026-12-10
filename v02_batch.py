@@ -303,15 +303,19 @@ def calibrate(previews,params,parent,progress,cancelled,log=None,on_result=None,
         progress('地面锁形状 + 六包靶面估 mod4 幅值...')
         specs = [(p.bag, valid_bounds(p.bounds), sides_for(p.slot)) for p in previews]
         scales, scale_summary = estimate_mod4_target_scale(
-            specs, s_min=float(os.environ.get('V05_MOD4_SCALE_MIN', '1.0')))
+            specs,
+            s_min=float(os.environ.get('V05_MOD4_SCALE_MIN', '0.0')),
+            s_max=float(os.environ.get('V05_MOD4_SCALE_MAX', '1.0')),
+            min_rms_gain_mm=float(os.environ.get('V05_MOD4_MIN_GAIN_MM', '0.10')))
         for side, info in scale_summary.items():
             if info.get('applied'):
                 emit(f"mod4 幅值 · {RADAR_NAMES[side]}雷达 · {info['faces']} 面 s={info['s']:.2f}"
-                     f"(无约束 {info['s_unconstrained']:.2f}) 面RMS s0/s1/best="
-                     f"{info['rms_s0_mm']}/{info['rms_s1_mm']}/{info['rms_best_mm']} mm "
+                     f"(无约束 {info['s_unconstrained']:.2f}, 增益 {info.get('rms_gain_mm', 0):.3f} mm) "
+                     f"面RMS s0/s1/best={info['rms_s0_mm']}/{info['rms_s1_mm']}/{info['rms_best_mm']} mm "
                      f"靶面mod4 s0/s1/best={info['mod4_s0_mm']}/{info['mod4_s1_mm']}/{info['mod4_best_mm']} mm")
             else:
-                emit(f"mod4 幅值 · {RADAR_NAMES[side]}雷达 · 未估计({info.get('reason')}, {info.get('faces', 0)} 面)，s=1")
+                emit(f"mod4 幅值 · {RADAR_NAMES[side]}雷达 · 跳过({info.get('reason')}, "
+                     f"{info.get('faces', 0)} 面, 增益 {info.get('rms_gain_mm', 0):.3f} mm)，s={info.get('s', 0.0):.2f}")
         saved_scale = os.environ.get('V05_MOD4_SCALE')
         os.environ['V05_MOD4_SCALE'] = json.dumps(scales)
     try:
