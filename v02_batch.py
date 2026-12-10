@@ -231,11 +231,13 @@ def initial_selection_rows(stats, pairs):
 def log_bag_result(log, slot, stage, stats, pairs):
     for side, sensor in stats.items():
         summary = sensor['summary']
-        angle = summary['max_right_angle_deviation_deg']
+        pre_angle = summary.get('pre_ortho_right_angle_deviation_deg')
+        angle = pre_angle if pre_angle is not None else summary['max_right_angle_deviation_deg']
         rms = summary['max_plane_rms_m']
         details = []
         if angle is not None:
-            details.append(f'最大直角偏差 {angle:.2f}°')
+            label = '正交前直角偏差' if pre_angle is not None else '最大直角偏差'
+            details.append(f'{label} {angle:.2f}°')
         if rms is not None:
             details.append(f'最大单面 RMS {1000*rms:.1f} mm')
         # The plane fit table remains compact; keep repeatability evidence in

@@ -381,6 +381,7 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
             ids = [k for k in ids if items[k][1]['confirmed']]
             faces = planes[s] = [items[k][0] for k in ids]
             refinement = []
+            pre_ortho_dev = None
             fit_mode = os.environ.get('V05_PLANE_FIT_MODE', 'ortho3')
             if extrinsics is None and len(faces) == 3 and fit_mode == 'raw_core':
                 from v05_advanced_filter import refine_plane_set
@@ -402,6 +403,10 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
                 planes[s] = faces
             elif len(faces) == 3 and fit_mode == 'ortho3':
                 from v05_advanced_filter import refine_ortho_trihedral
+                pre_ortho_dev = max(
+                    abs(90.0 - float(np.degrees(np.arccos(np.clip(abs(float(a.normal @ b.normal)), 0.0, 1.0)))))
+                    for a, b in combinations(faces, 2)
+                )
                 faces, refinement = refine_ortho_trihedral(faces)
                 planes[s] = faces
                 for k, face in zip(ids, faces):
@@ -412,6 +417,8 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
             for k,entry in zip(ids,entries):
                 entry['plane_index'] = k+1
             summary = proc.summarize_plane_fit(s,entries)
+            if pre_ortho_dev is not None:
+                summary['pre_ortho_right_angle_deviation_deg'] = float(pre_ortho_dev)
             votes = [vote for _,vote in items]
             for face,vote in items:
                 vote['original_support_weight'] = 0. if face is None else face_weight(face.points)

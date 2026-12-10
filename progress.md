@@ -699,3 +699,10 @@ RANSAC 和覆盖：
   - 将 `V05_PLANE_FIT_MODE` 默认值从 `''` 改为 `'ortho3'`，并在 `stats[side]['plane_fit_method']` 中记录 `'ortho3'`；
   - V05 界面不增加额外勾选框（界面仅保留默认开启的“4 通道锯齿地面补偿”勾选框），直接作为默认提面/复验流程生效；如需对照旧版自由三面，可通过环境变量 `V05_PLANE_FIT_MODE=free` 临时切换。
 - **验证**：`python3 -m py_compile *.py` 通过（`PY_COMPILE_OK`），`test_v05_channel_bias.py` 通过 2/2。
+
+### 2026-12-10 14:30 平面拟合指标升级为“正交前直角偏差（°）”（方案 1）
+
+- **改动文件**：`v04_face_selection.py`、`v02_charts.py`、`v02_results.py`、`v02_batch.py`
+  - `v04_face_selection.py`：执行 `refine_ortho_trihedral()` 前先计算并写入 `summary['pre_ortho_right_angle_deviation_deg']`（原始自由三面最大直角偏差），避免默认 `ortho3` 后界面左图恒为 `0.00°`。
+  - `v02_charts.py` / `v02_results.py` / `v02_batch.py`：柱状图左标题改为 `正交前直角偏差（°）`、表格列头改为 `正交前直角差 °`、运行日志优先输出 `正交前直角偏差`；打开不含该字段的旧报告时自动回退显示 `max_right_angle_deviation_deg`，100% 向下兼容。
+- **验证**：`python3 -m py_compile *.py` 通过，`test_v05_channel_bias.py` 2/2 通过，`chart_rows()` 新旧报告兼容性验证通过。
