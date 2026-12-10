@@ -310,11 +310,11 @@ def refine_grid_irls(raw_points, coarse_planes, rings=None, *, grid_step=.02,
     return refined, audit
 
 
-def refine_ortho_trihedral(faces):
+def refine_ortho_trihedral(faces, weights=None):
     """Jointly refit 3 cube faces under a strict mutual orthogonality constraint.
 
     Finds an orthonormal triad R = [n0, n1, n2] (det=+1, sign-aligned to input
-    normals) minimizing the face-equal-weighted sum of mean squared point-to-plane
+    normals) minimizing the weighted sum of mean squared point-to-plane
     distances across the 3 faces, then updates each face's normal and offset while
     preserving its support points.
     """
@@ -327,6 +327,12 @@ def refine_ortho_trihedral(faces):
     pts_list = [np.asarray(f.points, dtype=np.float64) for f in faces]
     if any(p.ndim != 2 or p.shape[1] != 3 or len(p) < 6 for p in pts_list):
         return faces, []
+
+    if weights is not None and len(weights) == 3:
+        w = np.clip(np.asarray(weights, dtype=np.float64), 1e-3, None)
+        w = w / float(np.mean(w))
+    else:
+        w = np.ones(3, dtype=np.float64)
 
     means = [p.mean(axis=0) for p in pts_list]
     covs = [((p - m).T @ (p - m)) / float(len(p)) for p, m in zip(pts_list, means)]
@@ -349,7 +355,7 @@ def refine_ortho_trihedral(faces):
         total = 0.0
         for k in range(3):
             nk = R[:, k]
-            total += float(nk @ covs[k] @ nk)
+            total += float(w[k]) * float(nk @ covs[k] @ nk)
         return total
 
     res = minimize(objective, np.zeros(3), method='BFGS', options={'gtol': 1e-10})
@@ -379,6 +385,7 @@ def refine_ortho_trihedral(faces):
             method='ortho3',
             status='refined',
             plane_index=k + 1,
+            weight=round(float(w[k]), 3),
             tilt_deg=round(float(np.degrees(np.arccos(np.clip(abs(nk @ n_orig[k]), -1.0, 1.0)))), 3),
             rms_m=float(np.sqrt(np.mean(residuals ** 2))),
         ))

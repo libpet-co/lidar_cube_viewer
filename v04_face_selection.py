@@ -403,6 +403,7 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
                 planes[s] = faces
             elif len(faces) == 3 and fit_mode == 'ortho3':
                 from v05_advanced_filter import refine_ortho_trihedral
+                from v03_planes import support_width
                 saved_pre = [items[k][1].get('pre_ortho_right_angle_deviation_deg') for k in ids]
                 if extrinsics is not None and s == 'front' and any(x is not None for x in saved_pre):
                     pre_ortho_dev = next(x for x in saved_pre if x is not None)
@@ -411,7 +412,21 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
                         abs(90.0 - float(np.degrees(np.arccos(np.clip(abs(float(a.normal @ b.normal)), 0.0, 1.0)))))
                         for a, b in combinations(faces, 2)
                     )
-                faces, refinement = refine_ortho_trihedral(faces)
+                ortho_weights = None
+                if os.environ.get('V05_ORTHO3_WEIGHTED') == '1':
+                    ortho_weights = []
+                    for k, face in zip(ids, faces):
+                        v_info = items[k][1]
+                        u_vals = [x for x in (v_info.get('u_seed_mm'), v_info.get('u_ref_mm')) if x is not None]
+                        u_mm = max(u_vals) if u_vals else 5.0
+                        w_u = 1.0 / (1.0 + (u_mm / 10.0) ** 2)
+                        res_mm = float(np.sqrt(np.mean((np.asarray(face.points) @ np.asarray(face.normal) + float(face.offset)) ** 2)) * 1000.0)
+                        ex_rms = max(0.0, res_mm - 8.0) / 8.0
+                        w_rms = 1.0 / (1.0 + ex_rms * ex_rms)
+                        cov = float(support_width(face.points, face.normal))
+                        w_cov = float(np.clip(cov / 0.16, 0.3, 1.0))
+                        ortho_weights.append(float(np.clip(w_u * w_rms * w_cov, 0.1, 1.0)))
+                faces, refinement = refine_ortho_trihedral(faces, weights=ortho_weights)
                 planes[s] = faces
                 for k, face in zip(ids, faces):
                     vote = dict(items[k][1], pre_ortho_right_angle_deviation_deg=float(pre_ortho_dev))

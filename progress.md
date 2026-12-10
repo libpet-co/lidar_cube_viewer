@@ -816,3 +816,13 @@ RANSAC 和覆盖：
   - `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v03_solver.py`：`solve_oneface()` 中 `_irls_reweight()` 跨包 IRLS 两轮精求解默认开启（`V05_QUALITY_IRLS` 默认 `'1'`，设为 `'0'` 可关闭）。
 - **验证**：`python3 -m py_compile v04_weights.py v03_solver.py v03_selection.py` 与 `test_v05_channel_bias.py`（2/2 OK）全部通过。
 - **当前正式默认全流程**：地面 `mod4` 锯齿补偿（UI 默认勾选，`min_ptp_mm=6.0`）→ ROI 累计与体素/半径滤波 → 双路径 10 种子定向 RANSAC + 投票确认 → 满 3 面 `ortho3` 强制正交精修（记录正交前直角偏差）→ 综合不确定度 + 单面质量降权（RMS / 正交前直角偏差 / 残缺摆位）→ 跨包 IRLS 两轮联合外参求解 → 锁定物理面复验门禁。
+
+
+### 2026-12-10 17:04 `aps012_1` 单面质量加权 `ortho3` 对照实测（证伪并恢复等权 `ortho3` 默认）
+
+- **改动与开关**：`v05_advanced_filter.py` 的 `refine_ortho_trihedral(faces, weights=None)` 支持可选三面加权；`v04_face_selection.py` 按 `V05_ORTHO3_WEIGHTED=1` 可选启用（实测后默认恢复为关闭，保持等权 `ortho3`）。
+- **输出目录**：`/home/libpeet/calibration_ws/data/aps012/v05_eval_20261210_wortho3/FLRT_V05_result_report_20261210_170427_773239`
+- **实测对比（`aps012_1`，均含 `mod4` + `V05_QUALITY_IRLS=1`）**：
+  - **等权 `ortho3` + QIRLS**：`acc=True`，`mean=1.554 cm`，`max=2.853 cm`，`norm=3.917°`，`front rms=16.30 mm`（`FLT_0.3L` `left 2.72 cm/3.29°`、`top 2.56 cm/2.17°`）；
+  - **加权 `ortho3` + QIRLS**：`acc=True`，`mean=1.783 cm`（`+0.23 cm` ❌），`max=3.705 cm`（`+0.85 cm` ❌），`norm=4.015°`（`+0.10°` ❌），`front rms=18.83 mm`（`+2.53 mm` ❌；`FLT_0.3L` 恶化至 `left 3.71 cm/4.49°`、`top 3.26 cm/3.13°`）。
+- **结论**：在问题雷达上，“面薄但整体歪斜”的锯齿面会拿到更高单面权，反而把正交架子拧歪；因此 **`ortho3` 内部必须保持等权（1:1:1），质量降权 + 跨包 IRLS 放在 `ortho3` 之后的 6 摆位联合求解阶段才是更科学的位置**。已将 `V05_ORTHO3_WEIGHTED` 默认关闭（恢复等权 `ortho3`）。
