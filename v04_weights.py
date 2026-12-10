@@ -131,9 +131,9 @@ def coverage_discount(usable_ring_splits, cells, enabled=None):
 
 
 def quality_discount(rms_mm, sensor, vote, enabled=None):
-    """Downweight high-RMS / pre-ortho-skewed / non-trihedral faces (default ON; set V05_QUALITY_IRLS=0 to disable)."""
+    """Downweight high-RMS / pre-ortho-skewed / non-trihedral faces (opt-in via V05_QUALITY_IRLS=1)."""
     if enabled is None:
-        enabled = os.environ.get('V05_QUALITY_IRLS', '1') != '0'
+        enabled = os.environ.get('V05_QUALITY_IRLS') == '1'
     if not enabled:
         return 1.0
     # 1. Per-face RMS discount: <=8mm untouched, 16mm -> 0.50, 20mm -> 0.31
