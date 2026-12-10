@@ -549,3 +549,25 @@ RANSAC 和覆盖：
   - **`APS017` vs `APS017_2`**：MAX **`6.67 cm / 1.63°` → `3.15 cm / 0.58°`**（`left`: `6.67 cm / 1.58° → 1.72 cm / 0.53°`，`right`: `5.60 cm / 1.63° → 3.15 cm / 0.40°`，`top`: `0.58 cm / 0.23° → 2.40 cm / 0.58°`）
   - **`APS022_1` vs `APS022_2`**：MAX **`5.05 cm / 1.49°` → `3.90 cm / 1.37°`**（`left`: `5.05 cm / 1.49° → 3.90 cm / 1.37°`，`right`: `2.50 cm / 1.02° → 2.45 cm / 0.78°`）
 - **阶段总结**：横跨 `APS017`、`APS022`、`APS020` 三台重灾区机子与正常机 `APS005`，同包地面 3-DOF `mod4` 去锯齿**无需任何额外采集**，实现了**三台问题机跨批转角重复性 100% 达标（`0.58° / 1.37° / 1.06° ≤ 1.5°`）**、`APS017` 最大位置差腰斩（`6.67 → 3.15 cm`）、`APS022` 位置差显著下降（`5.05 → 3.90 cm`）、正常机 `APS005` 零副作用（`1.327 → 1.287 cm`），具备接入 V05 界面作为正式软件兜底选项的条件。
+
+### 2026-12-10 改进 1 验证：跨 6 包靶面池化 3-DOF `mod4` 去锯齿（已证伪并回退）
+
+- **实验动机与实现**：针对地面大平面 `mod4` 后靶面仍残余 `11–16 mm` 锯齿的问题，临时实现 `V05_MOD4_DESAWTOOTH=pooled`（在 `v02_batch.calibrate()` 入口跨 6 包 ROI 靶面提取 3 平面、剥离立方体边角 `3.5 cm` 内点、按 4 通道块去均值池化估计每雷达 1 组 3-DOF 零和 `mod4`，写入临时 YAML 复用 `V05_CHANNEL_BIAS_YAML` 闭环）。
+- **输出目录（7 组完整 V05 闭环）**：
+  - `aps017`：`/home/libpeet/calibration_ws/data/aps017/mod4_pooled_test/FLRT_V05_result_report_20261210_113931_881795`
+  - `aps017_2`：`/home/libpeet/calibration_ws/data/aps017_2/mod4_pooled_test/FLRT_V05_result_report_20261210_114010_044575`
+  - `aps020_1`：`/home/libpeet/calibration_ws/data/aps020_1/mod4_pooled_test/FLRT_V05_result_report_20261210_114044_372944`
+  - `aps020_2`：`/home/libpeet/calibration_ws/data/aps020_2/mod4_pooled_test/FLRT_V05_result_report_20261210_114121_110398`
+  - `aps022_1`：`/home/libpeet/calibration_ws/data/aps022_1/mod4_pooled_test/FLRT_V05_result_report_20261210_114156_401021`
+  - `aps022_2`：`/home/libpeet/calibration_ws/data/aps022_2/mod4_pooled_test/FLRT_V05_result_report_20261210_114232_895325`
+  - `aps_005`：`/home/libpeet/calibration_ws/data/aps_test/aps_005/mod4_pooled_test/FLRT_V05_result_report_20261210_114307_950644`
+- **关键实测指标对比（地面大平面 `mod4` `=1` vs 跨 6 包靶面池化 `=pooled`）**：
+  - **跨批外参重复性全面退化**：
+    - `APS017` vs `APS017_2`：MAX `3.15 cm / 0.58°` → **`6.66 cm / 1.74°`**（`left 6.66 cm/1.74°`、`right 4.58 cm/1.36°`、`top 3.65 cm/1.13°`）
+    - `APS020_1` vs `APS020_2`：MAX `3.38 cm / 1.06°` → **`9.63 cm / 2.67°`**（`left 9.63 cm/1.95°`、`right 2.96 cm/2.67°`）
+    - `APS022_1` vs `APS022_2`：MAX `3.90 cm / 1.37°` → **`6.07 cm / 2.14°`**（`left 6.07 cm/2.14°`）
+  - **单批指标未超越地面大平面**：`aps017` `3.448 cm`、`aps017_2` `2.702 cm`、`aps020_1` `5` 对 `4.700 cm`、`aps020_2` `16/18` `3.658 cm`、`aps022_1` `7` 对 `3.966 cm`、`aps022_2` `9` 对 `4.082 cm`、`aps_005` `18/18` `1.327 cm`（但在 `aps_005` 正常机左右雷达上误触发 `ptp = 6.57 / 7.78 mm`）。
+- **根因诊断（即便加入面内线性去趋势仍成立）**：
+  1. 40 cm 立方体单面在侧雷达（`left`/`right`）ROI 内有效连续 4 通道块极少（`aps020_1/2 left` 甚至为 **0 块**，`aps_005 left/right` 仅 `2/4` 块，`aps017/022` 仅 `4–7` 块）；
+  2. 小靶面 RANSAC 拟合倾角与边缘裁切在 4 通道块内产生 `6–15 mm` 伪斜坡，与真实 4 通道锯齿严重共线——即使对面内全通道先做线性去趋势，`aps_005 left/right` 仍残留 `7.64 / 7.32 mm` 伪锯齿，`aps017` vs `aps017_2` 同机前/左雷达估计值相差近 2 倍甚至反号（`left` `[+1.72,+2.24,-2.06,-1.91]` vs `[-3.32,-0.83,+0.13,+4.02]`）。
+- **结论与代码状态**：已彻底证伪“在 40 cm 小靶面上反向估计 `mod4` 通道偏差”的路线，并已回退 `v05_channel_bias.py` 与 `v02_batch.py` 中的 `pooled` 实验代码；**当前唯一胜出的软件兜底方案仍为同包地面大平面 3-DOF `mod4`（`V05_MOD4_DESAWTOOTH=1`）**。下一步可选：验证**改进 2（拟合平面阶段做 4 相位均衡加权，不改原始点云、仅消除相位点数失衡导致的法向倾角偏置）**，或直接将 `V05_MOD4_DESAWTOOTH=1` 接入 V05 界面作为正式兜底开关。
