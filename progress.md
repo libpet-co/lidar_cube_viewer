@@ -793,3 +793,17 @@ RANSAC 和覆盖：
 - **根因与关键结论**：
   - `aps020_2` 的 `FLT_0.3L`（`left pre_ortho = 11.79°`）和 `FLT_0.3R`（`left pre_ortho = 9.07°`）本身严重畸变；`10 种子` 靠投票/Margin 主动剔除了这两个摆位的劣质面（`1/3`、`2/3`），而 `ortho2d` 缺少劣质面降权/剔除机制，把 `54/54` 全按满权送进求解，直接把左雷达拉歪 `27.3 cm`。
   - 再次印证：**核心瓶颈不是“能不能提满 54 个面”，而是“如何把 `pre_ortho` 极大或跨包离群的劣质面降权/剔除”**；生产默认维持 **10 种子 + 地面 `mod4` + `ortho3`**。
+
+
+### 2026-12-10 16:43–16:50 默认主线 `10 种子 + 地面 mod4 + ortho3` 叠加 `V05_QUALITY_IRLS=1`（单面质量降权 + 跨包 IRLS）4 台未达标车实测
+
+- **改动文件与开关**：
+  - `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v04_weights.py`：新增 `quality_discount()`（`V05_QUALITY_IRLS=1` 启用），对单面 `RMS > 8 mm`、正交前直角偏差 `> 4°`、以及 `< 3` 面无 `ortho3` 护航的摆位（`×0.65`）做平滑降权；
+  - `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v03_solver.py`：在 `solve_oneface()` 中新增 `_irls_reweight()`，第 1 轮联合求解后按跨雷达法向差（`> 4°`）与质心面距（`> 3 cm`）做鲁棒 IRLS 重加权（极端离群 `> 7.5°` 或 `> 6 cm` 压至 `0.05`，单轴唯一面保底 `0.25`）并精求第 2 轮外参，复验门禁完全不变。
+- **输出目录**：`/home/libpeet/calibration_ws/data/<dataset>/v05_eval_20261210_qirls/FLRT_V05_result_report_*`（`aps012 / aps016a / aps022 / aps023` 共 8 组）。
+- **4 台未达标车实测对比（`8/8 acc=True` 全通过）**：
+  - `aps022`：`MAX 3.26 cm / 1.66° → 2.36 cm / 1.56°`（位置 `-28%` 迈入 `≤ 3 cm` 达标线，`left 3.26→2.36 cm`、`right 1.75→1.16 cm`、`top 2.22→1.40 cm` 三台全降）；
+  - `aps012`：`MAX 8.62 cm / 1.89° → 7.65 cm / 1.95°`（`left 8.62 cm / 1.75° → 7.65 cm / 1.49°` 平移 `-0.97 cm` 且转角达标，`right 4.57 → 3.66 cm`）；
+  - `aps016a`：`MAX 4.79 cm / 1.05° → 4.70 cm / 0.96°`（三台全降：`right 2.60 → 1.32 cm`、`top 1.15 → 0.54 cm` 均腰斩）；
+  - `aps023`：`MAX 6.90 cm / 1.67° → 7.00 cm / 1.71°`（持平，受左雷达 3 个摆位同向系统性硬件锯齿漂移限制）。
+- **结论与待办**：`V05_QUALITY_IRLS=1` 在 4 台未达标车上 **3 胜 1 平、8/8 全通过**，验证了单面质量降权 + 跨包 IRLS 的正向价值；待在其余 5 台已达标车（`aps003 / aps016 / aps015 / aps017 / aps020`）上验证零退化后决定是否默认开启。

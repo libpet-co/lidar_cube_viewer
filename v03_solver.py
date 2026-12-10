@@ -104,6 +104,69 @@ def _lock_initial_planes(cap, view, clouds, snapshot, planes, sensors):
     return locked,stats,pairs
 
 
+def _fit_normal_centroid(pts):
+    pts = np.asarray(pts, dtype=float)
+    c = pts.mean(axis=0)
+    _, _, vh = np.linalg.svd(pts - c, full_matrices=False)
+    n = vh[-1]
+    n = n / max(float(np.linalg.norm(n)), 1e-12)
+    return n, c
+
+
+def _irls_reweight(caps, sides, poses, weights):
+    """Cross-bag robust IRLS downweighting of outlier faces after initial joint fit."""
+    # Count how many captures have weight > 0 per (side, axis) so we never kill the last constraint
+    axis_counts = {}
+    for k, cap in enumerate(caps):
+        for s_idx, side in enumerate(cap.sides):
+            for ax, w in enumerate(weights[k][s_idx]):
+                if w > 0:
+                    axis_counts[(side, ax)] = axis_counts.get((side, ax), 0) + 1
+
+    new_weights = [[list(ws) for ws in cap_ws] for cap_ws in weights]
+    audit = []
+    for k, cap in enumerate(caps):
+        # Transform each valid face to front frame using poses
+        transformed = {}
+        for s_idx, side in enumerate(cap.sides):
+            g_idx = sides.index(side)
+            pose = poses[g_idx]
+            for ax, (pts, w) in enumerate(zip(cap.surfaces[s_idx], weights[k][s_idx])):
+                if w > 0 and len(pts) >= 12:
+                    q = pose.apply(np.asarray(pts, dtype=float))
+                    n_q, c_q = _fit_normal_centroid(q)
+                    transformed[(side, ax)] = (n_q, c_q)
+
+        for s_idx, side in enumerate(cap.sides):
+            if side == 'front':
+                continue
+            for ax, w in enumerate(weights[k][s_idx]):
+                if w <= 0 or (side, ax) not in transformed:
+                    continue
+                # Compare against front (preferred) or top on the same physical axis
+                ref_key = ('front', ax) if ('front', ax) in transformed else (('top', ax) if ('top', ax) in transformed and side != 'top' else None)
+                if ref_key is None:
+                    continue
+                n_q, c_q = transformed[(side, ax)]
+                n_ref, c_ref = transformed[ref_key]
+                ang_deg = float(np.degrees(np.arccos(np.clip(abs(float(n_q @ n_ref)), 0.0, 1.0))))
+                dist_cm = abs(float((c_q - c_ref) @ n_ref)) * 100.0
+                ex_a = max(0.0, ang_deg - 4.0) / 3.0
+                ex_d = max(0.0, dist_cm - 3.0) / 2.5
+                factor = 1.0 / (1.0 + ex_a * ex_a + ex_d * ex_d)
+                if ang_deg > 7.5 or dist_cm > 6.0:
+                    factor = min(factor, 0.05)
+                # Guard against rank loss if this is the only capture observing (side, ax)
+                min_f = 0.25 if axis_counts.get((side, ax), 0) <= 1 else 0.05
+                factor = float(np.clip(factor, min_f, 1.0))
+                if factor < 0.99:
+                    new_weights[k][s_idx][ax] = float(w * factor)
+                    audit.append(dict(slot=cap.slot if hasattr(cap, 'slot') else k,
+                                      side=side, axis=ax, ang_deg=round(ang_deg, 2),
+                                      dist_cm=round(dist_cm, 2), factor=round(factor, 3)))
+    return new_weights, audit
+
+
 def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool,snapshots,front_references):
     weights=[[snapshots[v.slot]['by_sensor'][s] for s in cap.sides] for v,cap in zip(previews,caps)]
     geometry={}
@@ -115,6 +178,16 @@ def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool
     record=dict(selected=method,accepted=False,attempts=[attempt],corner_lambda=corner_lambda,target_model='free_normals')
     try:
         poses=joint.fit_joint(caps,cancelled,sides,face_weights=weights,position_penalty=.02,geometry=geometry,corner_lambda=corner_lambda,board_model='free')
+        if os.environ.get('V05_QUALITY_IRLS') == '1':
+            weights_2, irls_audit = _irls_reweight(caps, sides, poses, weights)
+            if irls_audit:
+                geometry_2 = {}
+                try:
+                    poses = joint.fit_joint(caps,cancelled,sides,face_weights=weights_2,position_penalty=.02,geometry=geometry_2,corner_lambda=corner_lambda,board_model='free')
+                    geometry.update(geometry_2)
+                    attempt['irls_audit'] = irls_audit
+                except (ValueError, np.linalg.LinAlgError):
+                    pass
     except (ValueError,np.linalg.LinAlgError) as exc:
         record['reason']=f'有效面联合求解失败：{exc}'
         attempt.update(checked=0,reason=record['reason'])
