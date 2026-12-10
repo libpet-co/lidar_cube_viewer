@@ -30,7 +30,7 @@ from v03_guidance import annotate_faces
 import v03_selection as legacy
 from v04_face_selection import _plane_stability, compatible_subset, exclude, front_target
 
-UNIFIED_SEEDS = (0, 1, 2, 3, 4)
+UNIFIED_SEEDS = tuple(range(10))
 
 
 def _estimate_local_normals(points, k=16, max_radius=0.10):
@@ -265,13 +265,23 @@ def _trihedral_ok(planes):
     return True
 
 
-def _pick_single_run(points, axes, active_axes):
-    """Single deterministic unified extraction on a (subsampled) cloud."""
+def _pick_single_run(points, axes, active_axes, peer_anchors=None):
+    """Single deterministic extraction on a (subsampled) cloud with cross-radar pre-filter."""
     normals, svar = _estimate_local_normals(points)
     cands_by_axis = [[] for _ in range(3)]
     if len(points) >= 20 and axes is not None:
         for axis in active_axes:
-            cands_by_axis[axis] = _propose_axis_candidates(points, normals, svar, axes[axis], max_candidates=3)
+            cands = _propose_axis_candidates(points, normals, svar, axes[axis], max_candidates=3)
+            # Cross-radar pre-filter BEFORE trihedral / margin selection:
+            # drop ghost/tilted candidates that disagree (>25 deg or >15 cm) with peer radars.
+            if cands and peer_anchors and peer_anchors[axis]:
+                peers = peer_anchors[axis]
+                filtered = [
+                    (p, sc) for p, sc in cands
+                    if any(_cross_radar_consistent(p, q) for q in peers)
+                ]
+                cands = filtered
+            cands_by_axis[axis] = cands
 
     available_axes = [ax for ax in active_axes if cands_by_axis[ax]]
     best_combo = {}
@@ -328,11 +338,11 @@ def _cluster_seed_planes(cands_by_seed):
     runner = cluster([i for i in seeds if i not in winners])
     medoid = min(winners, key=lambda i: sum(distance(i, j) for j in winners))
     p = cands_by_seed[medoid]
-    confirmed = len(winners) >= 3 and len(winners) > len(runner)
+    confirmed = len(winners) >= 2 and len(winners) > len(runner)
     info.update(votes=len(winners), runnerup_votes=len(runner),
                 winning_seeds=list(winners), confirmed=confirmed)
     if not confirmed:
-        info['reasons'].append(f'身份未确认：最高 {len(winners)}/5 票，竞争 {len(runner)}/5 票')
+        info['reasons'].append(f'身份未确认：最高 {len(winners)}/{len(UNIFIED_SEEDS)} 票，竞争 {len(runner)}/{len(UNIFIED_SEEDS)} 票')
 
     x = anchors(p.points, p.normal, p.offset)
     heights = np.array([
@@ -372,8 +382,8 @@ def _cluster_seed_planes(cands_by_seed):
     return p, info
 
 
-def _select_sensor_faces(points, axes, active_axes):
-    """5-subsample unified deterministic extraction + voting + real u_seed_mm + edge-strip."""
+def _select_sensor_faces(points, axes, active_axes, peer_anchors=None):
+    """10-subsample unified extraction with cross-radar pre-filter + real u_seed_mm + edge-strip."""
     choices = [{} for _ in range(3)]
     pts = np.asarray(points, dtype=np.float64)
     if len(pts) >= 20 and axes is not None:
@@ -384,7 +394,7 @@ def _select_sensor_faces(points, axes, active_axes):
             take = np.zeros(count, bool)
             take[rng.choice(count, int(np.ceil(0.85 * count)), replace=False)] = True
             sub_pts = pts[take[ids]]
-            combo = _pick_single_run(sub_pts, axes, active_axes)
+            combo = _pick_single_run(sub_pts, axes, active_axes, peer_anchors=peer_anchors)
             for ax, (plane, _sc) in combo.items():
                 choices[ax][seed] = plane
 
@@ -449,14 +459,31 @@ def _cross_radar_consistent(face_a, face_b, max_angle_deg=25.0, max_dist_m=0.15)
 
 
 def _resolve_slot_unified(filtered_by_side, fixed):
-    """Deterministic unified per-slot face selection and cross-radar confirmation."""
+    """Unified per-slot extraction: cross-radar candidate pre-filter + 10-subsample voting."""
+    normals_by_side, svar_by_side = {}, {}
+    for s, pts in filtered_by_side.items():
+        normals_by_side[s], svar_by_side[s] = _estimate_local_normals(pts)
     if fixed is None:
-        normals_by_side, svar_by_side = {}, {}
-        for s, pts in filtered_by_side.items():
-            normals_by_side[s], svar_by_side[s] = _estimate_local_normals(pts)
         axes, center = _discover_axes(filtered_by_side, normals_by_side, svar_by_side)
     else:
         axes, center = fixed[2:4]
+
+    # Build full-cloud candidate pools for every radar first so each radar can
+    # pre-filter ghost/tilted candidates against peer radars (<=25 deg & <=15 cm).
+    full_pools = {}
+    for side, pts in filtered_by_side.items():
+        if fixed is not None and side == 'front':
+            full_pools[side] = [
+                ([fixed[4][ax][0]] if fixed[4][ax][0] is not None and fixed[4][ax][1].get('confirmed') else [])
+                for ax in range(3)
+            ]
+        elif axes is not None and len(pts) >= 20:
+            full_pools[side] = [
+                [p for p, _ in _propose_axis_candidates(pts, normals_by_side[side], svar_by_side[side], axes[ax], max_candidates=3)]
+                for ax in range(3)
+            ]
+        else:
+            full_pools[side] = [[], [], []]
 
     by_side = {}
     for side, pts in filtered_by_side.items():
@@ -464,7 +491,11 @@ def _resolve_slot_unified(filtered_by_side, fixed):
             by_side[side] = [(p, dict(v)) for p, v in fixed[4]]
         else:
             allowed = tuple(fixed[5][side]) if fixed is not None else (0, 1, 2)
-            by_side[side] = _select_sensor_faces(pts, axes, allowed)
+            peer_anchors = [
+                [q for other, pools in full_pools.items() if other != side for q in pools[ax]]
+                for ax in range(3)
+            ]
+            by_side[side] = _select_sensor_faces(pts, axes, allowed, peer_anchors=peer_anchors)
 
     # Cross-radar consistency per axis (angle <= 25 deg AND distance <= 15 cm)
     for axis in range(3):
