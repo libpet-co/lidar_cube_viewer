@@ -837,3 +837,14 @@ RANSAC 和覆盖：
   - `aps022`：`MAX 2.36 cm/1.56° → 2.46 cm/1.55°`（`right 1.16→1.58 cm`，双批角点均略变差）；
   - `aps023`：`MAX 7.00 cm/1.71° → 7.74 cm/1.83°`（`left 7.00→7.74 cm`、`right 3.52→4.13 cm`，双批角点/法向全面变差）。
 - **最终定论**：8 批数据中 7 批单批精度退化、4 台车跨批重复性 3 败 1 平（`top` 普遍恶化），彻底证实 **等权 `ortho3` + 后置单面质量降权 + 跨包 IRLS** 才是科学且最优的默认顺序；保持默认配置不变。
+
+
+### 2026-12-10 17:17–17:22 零精度损失提速优化与前后一致性验证
+
+- **改动文件**：
+  - `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v03_solver.py`：新增 `_fast_replay()`（默认开启，设 `V05_FAST_REPLAY=0` 可退回旧重读复验），直接对初始已累计（含 `mod4` 补偿）的内存点云按求解外参做刚体变换并执行 `_lock_initial_planes()` + `evaluate()` 完整复验门禁，省去复验期 6 次 `.db3` 重读、6 次临时 `mod4` bag 写出与被丢弃的 10 种子重提面。
+  - `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v02_batch.py`：新增 `preview_all()` 6 包并行预览、`_measure_slot_weights()` 复用进程池 6 包并行测量 `v04_weights.measure_confirmed`，并将 `initial_clouds / initial_sensors` 传入 `solve_oneface()` 供快速复验使用（复验后立即释放）。
+- **验证输出目录**：`/home/libpeet/calibration_ws/data/aps020_1/v05_eval_20261210_speed_verify`
+- **实测耗时与数值一致性（`aps020_1`）**：
+  - 总耗时（含 `discover+preview+calibrate`）：优化前基线 **`28.38 s`** → 同会话热缓存旧复验 `19.60 s` → 新版快速路径 **`15.01 s`**（`preview 2.09 s` + `calibrate 12.92 s`，相对基线提速 **`1.89×`**，省 `13.4 s`）。
+  - 外参数值一致性（`suggested_extrinsics.yaml` 全部 4 台雷达）：**`dt = 0.000000 mm`、`dR = 0.000000°`**；复验 `acc=True`、`faces=47`、`corners=7`、`mean=2.2586 cm`、`norm=3.8901°` 完全一致。

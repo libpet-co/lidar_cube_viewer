@@ -144,6 +144,25 @@ class Preview:
     note: str
 
 
+def preview_all(items, use_map=True, max_workers=6):
+    """Parallel preview for a list of (path, slot) pairs, preserving input order."""
+    items = list(items)
+    if len(items) <= 1:
+        return [preview(path, slot, use_map=use_map) for path, slot in items]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(items))) as ex:
+        futs = [ex.submit(preview, path, slot, use_map) for path, slot in items]
+        return [f.result() for f in futs]
+
+
+def _measure_slot_weights(p, sides, planes, stats, old, clouds):
+    """Measure per-face uncertainties for all 3 sensors of a single placement."""
+    results = {}
+    for s in sides:
+        results[s] = measure_confirmed(p, s, planes[s], stats[s], old, clouds)
+    return results
+
+
 def preview(path,slot,use_map=True):
     bag=Bag(path);edges=static_edges(bag); topics=bag.lidar_topics()
     issues = [f'缺少{RADAR_NAMES[side]}雷达点云话题' for side in sides_for(slot) if side not in topics]
@@ -339,6 +358,8 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
     vote_note=f"最弱观测 {weakest['slot']} {RADAR_NAMES[weakest['sensor']]} {weakest['strongest']}/10 票"
     progress(vote_note)
     if on_result:on_result('vote',vote_note)
+    initial_clouds={}; initial_sensors={}; slot_records=[]
+    weight_jobs={}
     for p in previews:
         progress(p.slot+' · 初始提面'); sides=sides_for(p.slot)
         try:
@@ -386,15 +407,29 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
             metadata['corner_plane_models'] = snap['plane_models']
             patches=[]
             for s in sides:
-                if cancelled():raise InterruptedError('逐面标定已停止')
-                progress(f'{p.slot} · {RADAR_NAMES[s]}雷达 · 测量已确认面的不确定度')
                 by_axis=dict(zip(stats[s]['axis_ids'],planes[s]))
                 patches.append([by_axis[k].points if k in by_axis else np.empty((0,3)) for k in range(3)])
-                w,details,vi,bad,old_sum,new_sum=measure_confirmed(p,s,planes[s],stats[s],old,clouds)
+            if pool is not None:
+                weight_jobs[p.slot] = pool.submit(_measure_slot_weights, p, sides, planes, stats, old, clouds)
+            initial_clouds[p.slot] = clouds
+            initial_sensors[p.slot] = stats
+            slot_records.append((p, sides, planes, stats, old, snap, fr, patches, metadata, pairs, settings))
+        except Exception as exc:raise ValueError(f'{p.slot} / {p.bag.name}：{exc}') from exc
+
+    if weight_jobs:
+        progress('六包并行测量已确认面的不确定度')
+    for p, sides, planes, stats, old, snap, fr, patches, metadata, pairs, settings in slot_records:
+        if cancelled():raise InterruptedError('逐面标定已停止')
+        try:
+            measured = weight_jobs[p.slot].result() if p.slot in weight_jobs else _measure_slot_weights(
+                p, sides, planes, stats, old, initial_clouds[p.slot])
+            for s in sides:
+                w,details,vi,bad,old_sum,new_sum = measured[s]
                 snap['by_sensor'][s]=w;snap['faces'][s]=details
                 face_votes_log.extend(vi);excluded.extend(bad);original_sum+=old_sum;raw_sum+=new_sum
             snapshots[p.slot]=snap
-            caps.append(Capture(p.bag,None,'',settings,sides,fr,old,patches,metadata));initial.append(dict(slot=p.slot,sensors=stats,pairs=pairs,frames=clouds.stats));del clouds
+            caps.append(Capture(p.bag,None,'',settings,sides,fr,old,patches,metadata))
+            initial.append(dict(slot=p.slot,sensors=stats,pairs=pairs,frames=initial_clouds[p.slot].stats))
         except Exception as exc:raise ValueError(f'{p.slot} / {p.bag.name}：{exc}') from exc
     scale=original_sum/raw_sum if raw_sum else 0.
     for snap in snapshots.values():
@@ -409,7 +444,10 @@ def _calibrate(previews,params,parent,progress,cancelled,log,on_result,pool):
     def remember(index, clouds, planes):
         checked_scenes[previews[index].slot] = Scene.capture(clouds, planes)
     try:
-        poses, checked_rows, solver = solve_oneface(caps, MAPPING_SIDES, previews, params, progress, cancelled, remember, pool, snapshots, front_references)
+        poses, checked_rows, solver = solve_oneface(
+            caps, MAPPING_SIDES, previews, params, progress, cancelled, remember, pool, snapshots, front_references,
+            initial_clouds=initial_clouds, initial_sensors=initial_sensors)
+        initial_clouds.clear()
         if on_result:on_result('method',solver['selected'])
     except (ValueError, np.linalg.LinAlgError) as exc:
         slot, side = weakest['slot'], weakest['sensor']

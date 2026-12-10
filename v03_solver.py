@@ -11,7 +11,69 @@ from v03_selection import prepare, SelectionFailure
 from v03_weighted_replay import snapshot, append_metrics, corner_summary
 from v04_effective_replay import evaluate
 
-def _adaptive_replay(caps, sides, previews, params, progress, cancelled, on_geometry, poses, pool, snapshots, front_references):
+def _fast_replay(caps, sides, previews, poses, on_geometry, snapshots, initial_clouds, initial_sensors):
+    """Rigidly transform already-accumulated ROI clouds by solved extrinsics and run locked-plane replay.
+
+    Mathematically equivalent to re-reading bags + _lock_initial_planes when V05_FAST_REPLAY != '0',
+    avoiding redundant .db3 I/O, redundant mod4 bag writes, and discarded 10-seed re-proposals.
+    """
+    from dataclasses import replace as dc_replace
+    rows = []
+    failed = []
+    pose_by_side = dict(zip(sides, poses))
+    for i, view in enumerate(previews):
+        cap = caps[i]
+        base_clouds = initial_clouds[view.slot]
+        base_sensors = initial_sensors[view.slot]
+        new_clouds_map = {}
+        new_frames_map = {}
+        new_front_from_sensor = {}
+        old_front_from_sensor = dict(base_clouds.provenance.get('front_from_sensor', {}))
+        for side in cap.sides:
+            r = pose_by_side[side]
+            old_pts = np.asarray(base_clouds.clouds[side], dtype=np.float32)
+            if side == 'front' or len(old_pts) == 0:
+                new_clouds_map[side] = old_pts
+                new_frames_map[side] = base_clouds.frame_clouds.get(side, ())
+            else:
+                new_clouds_map[side] = r.apply(old_pts).astype(np.float32)
+                f_list = base_clouds.frame_clouds.get(side, ())
+                new_frames_map[side] = tuple(
+                    r.apply(np.asarray(fc, dtype=np.float32)).astype(np.float32) if len(fc) else fc
+                    for fc in f_list
+                )
+            old_front_sensor = cap.baseline['front'].inverse() @ cap.baseline[side]
+            tf_new = old_front_sensor if side == 'front' else (r @ old_front_sensor)
+            new_front_from_sensor[side] = dict(
+                quaternion_xyzw=tf_new.rotation.as_quat().tolist(),
+                translation=tf_new.translation.tolist(),
+            )
+        new_prov = dict(base_clouds.provenance, front_from_sensor=new_front_from_sensor)
+        moved_clouds = dc_replace(base_clouds, clouds=new_clouds_map, frame_clouds=new_frames_map, provenance=new_prov)
+        empty_planes = {s: [] for s in cap.sides}
+        planes, sensors, metrics = _lock_initial_planes(
+            cap, view, moved_clouds, snapshots[view.slot], empty_planes, base_sensors)
+        pairs, coverage = evaluate(snapshots[view.slot], planes, sensors, metrics)
+        row = dict(
+            slot=view.slot, pairs=pairs, sensors=sensors, frames=moved_clouds.stats,
+            input_extrinsics='fast_rigid_replay',
+            summary={**joint.aggregate([m for k, m in pairs.items() if k.startswith('front-')],
+                                       coverage['expected_corners']), **coverage},
+        )
+        rows.append(row)
+        if on_geometry is not None:
+            on_geometry(i, moved_clouds, planes)
+        if coverage['replay_problems']:
+            failed.append(view.bag.name)
+    return rows, failed, {'mode': 'fast_rigid_replay', 'votes': []}
+
+
+def _adaptive_replay(caps, sides, previews, params, progress, cancelled, on_geometry, poses, pool, snapshots, front_references,
+                     initial_clouds=None, initial_sensors=None):
+    if (os.environ.get('V05_FAST_REPLAY', '1') != '0'
+            and initial_clouds is not None and initial_sensors is not None):
+        progress('复验 · 刚体变换锁定面快速复验')
+        return _fast_replay(caps, sides, previews, poses, on_geometry, snapshots, initial_clouds, initial_sensors)
     anchor=caps[0].baseline['front']
     old={s:t for cap in caps for s,t in cap.baseline.items()}
     frames={s:f for cap in caps for s,f in cap.frames.items()}
@@ -167,7 +229,8 @@ def _irls_reweight(caps, sides, poses, weights):
     return new_weights, audit
 
 
-def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool,snapshots,front_references):
+def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool,snapshots,front_references,
+                  initial_clouds=None,initial_sensors=None):
     weights=[[snapshots[v.slot]['by_sensor'][s] for s in cap.sides] for v,cap in zip(previews,caps)]
     geometry={}
     method='free-normal weighted joint solve'
@@ -193,7 +256,8 @@ def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool
         attempt.update(checked=0,reason=record['reason'])
         return None,[],record
     try:
-        rows,failed,selection=_adaptive_replay(caps,sides,previews,params,progress,cancelled,on_geometry,poses,pool,snapshots,front_references)
+        rows,failed,selection=_adaptive_replay(caps,sides,previews,params,progress,cancelled,on_geometry,poses,pool,snapshots,front_references,
+                                               initial_clouds=initial_clouds,initial_sensors=initial_sensors)
     except SelectionFailure as exc:
         record['reason']=str(exc)
         attempt.update(checked=0,reason=str(exc),selection=exc.record)
