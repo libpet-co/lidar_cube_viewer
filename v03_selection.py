@@ -95,13 +95,16 @@ def _front_key(req,fc,points):
             points.shape,points.dtype.str,sha256(np.ascontiguousarray(points)).hexdigest())
 
 
-def _prepare_slot(slot, req, fc, progress, cancelled, reference=None):
+def _prepare_slot(slot, req, fc, progress, cancelled, reference=None, preloaded_clouds=None):
     checkpoint(cancelled)
-    try:
-        clouds = accumulate(req, cancelled=cancelled)
-    except (ValueError, KeyError, FileNotFoundError) as exc:
-        raise ValueError(with_action(f'{slot} / {Path(req.bag).name} 点云累计失败：{exc}',
-                                     '核对这个摆位选中的 bag、三个雷达的话题和 /tf_static；若包内缺少有效消息，重录该摆位。')) from exc
+    if preloaded_clouds is not None:
+        clouds = preloaded_clouds
+    else:
+        try:
+            clouds = accumulate(req, cancelled=cancelled)
+        except (ValueError, KeyError, FileNotFoundError) as exc:
+            raise ValueError(with_action(f'{slot} / {Path(req.bag).name} 点云累计失败：{exc}',
+                                         '核对这个摆位选中的 bag、三个雷达的话题和 /tf_static；若包内缺少有效消息，重录该摆位。')) from exc
     # Keep voxel phase and neighborhood geometry in each sensor's static frame.
     # Replaying with a corrected mount must not move the voxel grid and change
     # which raw returns survive the filter.
@@ -128,8 +131,8 @@ def _prepare_slot(slot, req, fc, progress, cancelled, reference=None):
     return clouds, points, choices, scored, audit, models
 
 
-def _prepare_in_worker(slot, req, fc, reference=None):
-    return _prepare_slot(slot, req, fc, lambda _: None, _worker_stop.is_set, reference)
+def _prepare_in_worker(slot, req, fc, reference=None, preloaded_clouds=None):
+    return _prepare_slot(slot, req, fc, lambda _: None, _worker_stop.is_set, reference, preloaded_clouds)
 
 
 def init_worker(stop):
@@ -147,7 +150,7 @@ def vote(obs, seeds):
         strongest=peak, support_by_seed=dict(zip(seeds, map(int, counts))))
 
 
-def prepare(previews, params, progress, cancelled, *, extrinsics=None, pool=None, on_votes=None, front_references=None, face_first=False, replay_weights=None):
+def prepare(previews, params, progress, cancelled, *, extrinsics=None, pool=None, on_votes=None, front_references=None, face_first=False, replay_weights=None, preloaded_clouds=None):
     if face_first and os.environ.get('V05_SELECTOR') == 'unified':
         from v05_unified_selector import prepare_unified
         return prepare_unified(
@@ -188,7 +191,8 @@ def prepare(previews, params, progress, cancelled, *, extrinsics=None, pool=None
         if pool is not None:
             try:
                 jobs[pool.submit(_prepare_in_worker, view.slot, req, fc,
-                                 front_references[view.slot] if extrinsics is not None else None)] = view.slot
+                                 front_references[view.slot] if extrinsics is not None else None,
+                                 preloaded_clouds.get(view.slot) if preloaded_clouds is not None else None)] = view.slot
             except (OSError, BrokenProcessPool):
                 progress('并行工作进程不可用，剩余摆位将逐包处理')
                 pool = None
@@ -210,7 +214,8 @@ def prepare(previews, params, progress, cancelled, *, extrinsics=None, pool=None
         if view.slot not in results:
             progress(f'{view.slot} · 累计和滤波')
             results[view.slot] = _prepare_slot(view.slot, requests[view.slot], fc, progress, cancelled,
-                                               front_references[view.slot] if extrinsics is not None else None)
+                                               front_references[view.slot] if extrinsics is not None else None,
+                                               preloaded_clouds.get(view.slot) if preloaded_clouds is not None else None)
         initial[view.slot], filtered[view.slot], choices, scored, audit, models = results.pop(view.slot)
         if audit is not None:
             peer_models[view.slot]=models

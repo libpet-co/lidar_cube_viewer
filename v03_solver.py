@@ -229,11 +229,172 @@ def _irls_reweight(caps, sides, poses, weights):
     return new_weights, audit
 
 
+def _consensus_scale_params(params):
+    """Build 4 additional constant-fill-ratio filter configs around the base params (total 5 scales)."""
+    base_v = float(params.get('analysis_voxel', 0.02))
+    base_r = float(params.get('filter_radius', 0.06))
+    base_k = max(2, int(params.get('filter_min_neighbors', 5)))
+    # Fast exact table when using global default 0.020/0.06/5
+    if abs(base_v - 0.020) < 1e-6 and abs(base_r - 0.060) < 1e-6 and base_k == 5:
+        specs = (
+            (0.0175, 0.0525, 5),
+            (0.0225, 0.0675, 5),
+            (0.0250, 0.0700, 4),
+            (0.0275, 0.0750, 4),
+        )
+    else:
+        fill0 = base_k / (np.pi * (base_r / max(base_v, 1e-4)) ** 2) if base_r > 0 else 0.1768
+        specs = []
+        for dv, dk in ((-0.0025, 0), (+0.0025, 0), (+0.005, -1), (+0.0075, -1)):
+            v_alt = round(base_v + dv, 4)
+            if v_alt < 0.012 or v_alt > 0.035:
+                continue
+            k_alt = max(3, base_k + dk)
+            r_alt = round(float(v_alt * np.sqrt(k_alt / (np.pi * max(fill0, 1e-4)))), 4)
+            specs.append((v_alt, r_alt, k_alt))
+    return [
+        {**params, 'analysis_voxel': v, 'filter_radius': r, 'filter_min_neighbors': k}
+        for v, r, k in specs
+    ]
+
+
+def _multiscale_consensus_poses(base_poses, caps, sides, previews, params, progress, cancelled, pool, initial_clouds, corner_lambda):
+    """Fuse 5 constant-fill-ratio scales via SE(3) mean (mean5), reusing preloaded ROI clouds."""
+    from itertools import combinations as _combinations
+    from scipy.spatial.transform import Rotation
+    from lidar_cube_core import AccumulationRequest, Transform
+    from lidar_cube_joint import Capture
+    from v02_parameters import ViewerSettings
+    from v02_batch import _measure_slot_weights, valid_bounds
+
+    alt_list = _consensus_scale_params(params)
+    all_poses = [base_poses]
+    used_scales = [dict(
+        voxel=float(params['analysis_voxel']),
+        radius=float(params['filter_radius']),
+        min_neighbors=int(params['filter_min_neighbors']),
+    )]
+
+    for idx, alt_params in enumerate(alt_list, 2):
+        if cancelled():
+            raise InterruptedError('多尺度外参融合已停止')
+        v_mm = alt_params['analysis_voxel'] * 1000.0
+        progress(f'多尺度共识 {idx}/{len(alt_list) + 1} · 体素 {v_mm:.1f} mm')
+        try:
+            alt_front_refs = {}
+            alt_obs, _ = prepare(
+                previews, alt_params, lambda _: None, cancelled,
+                pool=pool, front_references=alt_front_refs,
+                face_first=True, preloaded_clouds=initial_clouds,
+            )
+            alt_records = []
+            weight_jobs = {}
+            for view, cap in zip(previews, caps):
+                clouds, planes, stats, _ = alt_obs.pop(view.slot)
+                req = AccumulationRequest(str(view.bag), '', valid_bounds(view.bounds), calibration_sides=cap.sides)
+                settings = ViewerSettings(req, **alt_params)
+                settings.validate()
+                _, _, axes, center, *_ = alt_front_refs[view.slot]
+                if axes is None:
+                    axes, center = np.eye(3), np.zeros(3)
+                plane_models = {
+                    s: [dict(normal=f.normal.tolist(), offset=float(f.offset),
+                             threshold=float(f.distance_threshold or alt_params.get('plane_threshold', .02)))
+                        for f in planes[s]]
+                    for s in cap.sides
+                }
+                metadata = dict(
+                    front_normals=axes.tolist(),
+                    board_seed=(axes, center),
+                    corner_plane_models=plane_models,
+                )
+                patches = []
+                for s in cap.sides:
+                    by_axis = dict(zip(stats[s]['axis_ids'], planes[s]))
+                    patches.append([by_axis[k].points if k in by_axis else np.empty((0, 3)) for k in range(3)])
+                if pool is not None:
+                    weight_jobs[view.slot] = pool.submit(
+                        _measure_slot_weights, view, cap.sides, planes, stats, cap.baseline, clouds
+                    )
+                alt_records.append((view, cap, planes, stats, clouds, patches, metadata, settings))
+
+            alt_caps = []
+            alt_weights = []
+            original_sum = raw_sum = 0.0
+            for view, cap, planes, stats, clouds, patches, metadata, settings in alt_records:
+                measured = (
+                    weight_jobs[view.slot].result()
+                    if view.slot in weight_jobs
+                    else _measure_slot_weights(view, cap.sides, planes, stats, cap.baseline, clouds)
+                )
+                cap_ws = []
+                for s in cap.sides:
+                    w, _, _, _, old_sum, new_sum = measured[s]
+                    cap_ws.append(list(w))
+                    original_sum += old_sum
+                    raw_sum += new_sum
+                alt_weights.append(cap_ws)
+                alt_caps.append(Capture(view.bag, None, '', settings, cap.sides, cap.frames, cap.baseline, patches, metadata))
+
+            scale = original_sum / raw_sum if raw_sum else 0.0
+            for cap_ws in alt_weights:
+                for ws in cap_ws:
+                    for j in range(len(ws)):
+                        ws[j] *= scale
+
+            alt_poses = joint.fit_joint(
+                alt_caps, cancelled, sides, face_weights=alt_weights,
+                position_penalty=.02, geometry={}, corner_lambda=corner_lambda, board_model='free',
+            )
+            all_poses.append(alt_poses)
+            used_scales.append(dict(
+                voxel=float(alt_params['analysis_voxel']),
+                radius=float(alt_params['filter_radius']),
+                min_neighbors=int(alt_params['filter_min_neighbors']),
+            ))
+        except (SelectionFailure, ValueError, np.linalg.LinAlgError):
+            continue
+
+    fused = []
+    spread_by_side = {}
+    for s_idx, side in enumerate(sides):
+        if side == 'front' or len(all_poses) == 1:
+            fused.append(all_poses[0][s_idx])
+            spread_by_side[side] = dict(spread_cm=0.0, spread_deg=0.0)
+            continue
+        ts = [p[s_idx].translation for p in all_poses]
+        rs = [p[s_idx].rotation for p in all_poses]
+        t_mean = np.mean(ts, axis=0)
+        r_mean = Rotation.concatenate(rs).mean()
+        fused.append(Transform(r_mean, t_mean))
+        max_dt = max(
+            (float(np.linalg.norm(ts[i] - ts[j]) * 100.0) for i, j in _combinations(range(len(ts)), 2)),
+            default=0.0,
+        )
+        max_dr = max(
+            (float(np.degrees((rs[i].inv() * rs[j]).magnitude())) for i, j in _combinations(range(len(rs)), 2)),
+            default=0.0,
+        )
+        spread_by_side[side] = dict(spread_cm=round(max_dt, 2), spread_deg=round(max_dr, 2))
+
+    audit = dict(
+        method='mean5_se3',
+        scale_count=len(all_poses),
+        scales=used_scales,
+        spread_by_side=spread_by_side,
+    )
+    return fused, audit
+
+
 def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool,snapshots,front_references,
                   initial_clouds=None,initial_sensors=None):
     weights=[[snapshots[v.slot]['by_sensor'][s] for s in cap.sides] for v,cap in zip(previews,caps)]
     geometry={}
-    method='free-normal weighted joint solve'
+    use_consensus = (
+        os.environ.get('V05_MULTISCALE_CONSENSUS', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+        and initial_clouds is not None
+    )
+    method='free-normal weighted joint solve (5-scale SE3 consensus)' if use_consensus else 'free-normal weighted joint solve'
     corner_lambda=float(os.environ.get('V05_CORNER_LAMBDA', '1.0'))
     if not np.isfinite(corner_lambda) or corner_lambda < 0:
         raise ValueError('V05_CORNER_LAMBDA must be a finite non-negative number')
@@ -251,6 +412,12 @@ def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool
                     attempt['irls_audit'] = irls_audit
                 except (ValueError, np.linalg.LinAlgError):
                     pass
+        if use_consensus:
+            poses, consensus_audit = _multiscale_consensus_poses(
+                poses, caps, sides, previews, params, progress, cancelled, pool, initial_clouds, corner_lambda
+            )
+            record['multiscale_consensus'] = consensus_audit
+            attempt['multiscale_consensus'] = consensus_audit
     except (ValueError,np.linalg.LinAlgError) as exc:
         record['reason']=f'有效面联合求解失败：{exc}'
         attempt.update(checked=0,reason=record['reason'])
