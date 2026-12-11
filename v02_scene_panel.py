@@ -205,8 +205,13 @@ class ScenePanel(ttk.Frame):
             self.note.set(f'外部外参评价失败：{error}')
             return
         entry = result
-        self.external_entries = [item for item in self.external_entries
-                                 if item.get('cache_key') != entry.get('cache_key')]
+        source_path = entry.get('source', {}).get('path')
+        # 移除同 cache_key 的旧记录及评价前插入的临时未评价项，避免下拉列表出现重复条目
+        self.external_entries = [
+            item for item in self.external_entries
+            if item.get('cache_key') != entry.get('cache_key')
+            and not (not item.get('cache_key') and item.get('_yaml_path') in (source_path, str(self.custom)))
+        ]
         self.external_entries.insert(0, entry)
         self.selected_external = entry
         self.custom = Path(entry['_yaml_path'])

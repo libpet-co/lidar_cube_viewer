@@ -90,10 +90,8 @@ def measure_confirmed(view, side, faces, sensor, old, clouds):
             channel_index = sum(1 for prior in sensor['face_votes'][:axis] if prior['confirmed'])
             residual=np.abs(np.asarray(f.points) @ np.asarray(f.normal) + float(f.offset))
             rms_mm = float(np.sqrt(np.mean(residual**2))*1000.)
-            q_factor = quality_discount(rms_mm, sensor, vote)
-            d.update(raw_weight=precision_weight(u) * coverage_factor * q_factor,u_mm=u,u_beam_mm=u_beam,
+            d.update(raw_weight=precision_weight(u) * coverage_factor,u_mm=u,u_beam_mm=u_beam,
                      usable_ring_splits=n,cells=cells,coverage_factor=coverage_factor,
-                     quality_factor=q_factor,
                      inliers=len(f.points),coverage_m=support_width(f.points,f.normal),
                      channel=(channel_rows[channel_index] if channel_index < len(channel_rows)
                               else dict(measurable=False,reason='通道诊断未生成')),
@@ -104,7 +102,6 @@ def measure_confirmed(view, side, faces, sensor, old, clouds):
                      beam_changes=beam['changes'])
             info_entry.update(rms_mm=rms_mm,
                               p95_mm=float(np.percentile(residual,95)),coverage_m=d['coverage_m'],
-                              quality_factor=q_factor,
                               beam_normal_std_deg=beam['normal_std_deg'],
                               beam_offset_std_mm=beam['offset_std_mm'],
                               channel=d['channel'])
@@ -128,27 +125,3 @@ def coverage_discount(usable_ring_splits, cells, enabled=None):
     ring_factor = 1.0 if splits >= 2 else .5 if splits == 1 else .25
     cell_factor = min(1.0, max(.1, occupied / 30.0))
     return float(np.clip(ring_factor * cell_factor, .1, 1.0))
-
-
-def quality_discount(rms_mm, sensor, vote, enabled=None):
-    """Downweight high-RMS / pre-ortho-skewed / non-trihedral faces (opt-in via V05_QUALITY_IRLS=1)."""
-    if enabled is None:
-        enabled = os.environ.get('V05_QUALITY_IRLS') == '1'
-    if not enabled:
-        return 1.0
-    # 1. Per-face RMS discount: <=8mm untouched, 16mm -> 0.50, 20mm -> 0.31
-    excess_rms = max(0.0, float(rms_mm) - 8.0) / 8.0
-    rms_factor = 1.0 / (1.0 + excess_rms * excess_rms)
-    # 2. Pre-ortho right-angle deviation or incomplete (<3 faces, no ortho3) discount
-    n_faces = len(sensor.get('axis_ids') or ())
-    pre_ortho = vote.get('pre_ortho_right_angle_deviation_deg')
-    if pre_ortho is None:
-        pre_ortho = (sensor.get('summary') or {}).get('pre_ortho_right_angle_deviation_deg')
-    if n_faces < 3:
-        ortho_factor = 0.65
-    elif pre_ortho is not None:
-        excess_deg = max(0.0, float(pre_ortho) - 4.0) / 4.0
-        ortho_factor = 1.0 / (1.0 + excess_deg * excess_deg)
-    else:
-        ortho_factor = 1.0
-    return float(np.clip(rms_factor * ortho_factor, 0.15, 1.0))

@@ -12,10 +12,9 @@ from v03_weighted_replay import snapshot, append_metrics, corner_summary
 from v04_effective_replay import evaluate
 
 def _fast_replay(caps, sides, previews, poses, on_geometry, snapshots, initial_clouds, initial_sensors):
-    """Rigidly transform already-accumulated ROI clouds by solved extrinsics and run locked-plane replay.
+    """用求解出的外参刚体变换已累计的 ROI 点云并执行锁定面快速复验。
 
-    Mathematically equivalent to re-reading bags + _lock_initial_planes when V05_FAST_REPLAY != '0',
-    avoiding redundant .db3 I/O, redundant mod4 bag writes, and discarded 10-seed re-proposals.
+    与重读原始 .db3 袋再跑 _lock_initial_planes 数学等价，避免重复 I/O 与重复 mod4 写包。
     """
     from dataclasses import replace as dc_replace
     rows = []
@@ -166,75 +165,12 @@ def _lock_initial_planes(cap, view, clouds, snapshot, planes, sensors):
     return locked,stats,pairs
 
 
-def _fit_normal_centroid(pts):
-    pts = np.asarray(pts, dtype=float)
-    c = pts.mean(axis=0)
-    _, _, vh = np.linalg.svd(pts - c, full_matrices=False)
-    n = vh[-1]
-    n = n / max(float(np.linalg.norm(n)), 1e-12)
-    return n, c
-
-
-def _irls_reweight(caps, sides, poses, weights):
-    """Cross-bag robust IRLS downweighting of outlier faces after initial joint fit."""
-    # Count how many captures have weight > 0 per (side, axis) so we never kill the last constraint
-    axis_counts = {}
-    for k, cap in enumerate(caps):
-        for s_idx, side in enumerate(cap.sides):
-            for ax, w in enumerate(weights[k][s_idx]):
-                if w > 0:
-                    axis_counts[(side, ax)] = axis_counts.get((side, ax), 0) + 1
-
-    new_weights = [[list(ws) for ws in cap_ws] for cap_ws in weights]
-    audit = []
-    for k, cap in enumerate(caps):
-        # Transform each valid face to front frame using poses
-        transformed = {}
-        for s_idx, side in enumerate(cap.sides):
-            g_idx = sides.index(side)
-            pose = poses[g_idx]
-            for ax, (pts, w) in enumerate(zip(cap.surfaces[s_idx], weights[k][s_idx])):
-                if w > 0 and len(pts) >= 12:
-                    q = pose.apply(np.asarray(pts, dtype=float))
-                    n_q, c_q = _fit_normal_centroid(q)
-                    transformed[(side, ax)] = (n_q, c_q)
-
-        for s_idx, side in enumerate(cap.sides):
-            if side == 'front':
-                continue
-            for ax, w in enumerate(weights[k][s_idx]):
-                if w <= 0 or (side, ax) not in transformed:
-                    continue
-                # Compare against front (preferred) or top on the same physical axis
-                ref_key = ('front', ax) if ('front', ax) in transformed else (('top', ax) if ('top', ax) in transformed and side != 'top' else None)
-                if ref_key is None:
-                    continue
-                n_q, c_q = transformed[(side, ax)]
-                n_ref, c_ref = transformed[ref_key]
-                ang_deg = float(np.degrees(np.arccos(np.clip(abs(float(n_q @ n_ref)), 0.0, 1.0))))
-                dist_cm = abs(float((c_q - c_ref) @ n_ref)) * 100.0
-                ex_a = max(0.0, ang_deg - 4.0) / 3.0
-                ex_d = max(0.0, dist_cm - 3.0) / 2.5
-                factor = 1.0 / (1.0 + ex_a * ex_a + ex_d * ex_d)
-                if ang_deg > 7.5 or dist_cm > 6.0:
-                    factor = min(factor, 0.05)
-                # Guard against rank loss if this is the only capture observing (side, ax)
-                min_f = 0.25 if axis_counts.get((side, ax), 0) <= 1 else 0.05
-                factor = float(np.clip(factor, min_f, 1.0))
-                if factor < 0.99:
-                    new_weights[k][s_idx][ax] = float(w * factor)
-                    audit.append(dict(slot=cap.slot if hasattr(cap, 'slot') else k,
-                                      side=side, axis=ax, ang_deg=round(ang_deg, 2),
-                                      dist_cm=round(dist_cm, 2), factor=round(factor, 3)))
-    return new_weights, audit
-
-
 def _consensus_scale_params(params):
-    """Build 4 additional constant-fill-ratio filter configs around the base params (total 5 scales)."""
+    """围绕基准滤波参数生成其余 4 档恒填充率参数（连同基准共 5 档，供多尺度外参共识使用）。"""
     base_v = float(params.get('analysis_voxel', 0.02))
     base_r = float(params.get('filter_radius', 0.06))
     base_k = max(2, int(params.get('filter_min_neighbors', 5)))
-    # Fast exact table when using global default 0.020/0.06/5
+    # 默认 0.020/0.06/5 时直接采用已验证的 5 档精确组合（17.5~27.5 mm）
     if abs(base_v - 0.020) < 1e-6 and abs(base_r - 0.060) < 1e-6 and base_k == 5:
         specs = (
             (0.0175, 0.0525, 5),
@@ -243,6 +179,7 @@ def _consensus_scale_params(params):
             (0.0275, 0.0750, 4),
         )
     else:
+        # 任意自定义基准时，按基准二维填充率 fill0 = k / (pi * (r/v)^2) 自动平移 5 档
         fill0 = base_k / (np.pi * (base_r / max(base_v, 1e-4)) ** 2) if base_r > 0 else 0.1768
         specs = []
         for dv, dk in ((-0.0025, 0), (+0.0025, 0), (+0.005, -1), (+0.0075, -1)):
@@ -259,7 +196,7 @@ def _consensus_scale_params(params):
 
 
 def _multiscale_consensus_poses(base_poses, caps, sides, previews, params, progress, cancelled, pool, initial_clouds, corner_lambda):
-    """Fuse 5 constant-fill-ratio scales via SE(3) mean (mean5), reusing preloaded ROI clouds."""
+    """5 档恒填充率多尺度 SE(3) 外参共识融合（mean5），复用内存 ROI 点云抵消单尺度掉面悬崖方差。"""
     from itertools import combinations as _combinations
     from scipy.spatial.transform import Rotation
     from lidar_cube_core import AccumulationRequest, Transform
@@ -402,17 +339,8 @@ def solve_oneface(caps,sides,previews,params,progress,cancelled,on_geometry,pool
     record=dict(selected=method,accepted=False,attempts=[attempt],corner_lambda=corner_lambda,target_model='free_normals')
     try:
         poses=joint.fit_joint(caps,cancelled,sides,face_weights=weights,position_penalty=.02,geometry=geometry,corner_lambda=corner_lambda,board_model='free')
-        if os.environ.get('V05_QUALITY_IRLS') == '1':
-            weights_2, irls_audit = _irls_reweight(caps, sides, poses, weights)
-            if irls_audit:
-                geometry_2 = {}
-                try:
-                    poses = joint.fit_joint(caps,cancelled,sides,face_weights=weights_2,position_penalty=.02,geometry=geometry_2,corner_lambda=corner_lambda,board_model='free')
-                    geometry.update(geometry_2)
-                    attempt['irls_audit'] = irls_audit
-                except (ValueError, np.linalg.LinAlgError):
-                    pass
         if use_consensus:
+            # 默认启用 5 档恒填充率多尺度 SE(3) 外参共识融合，随后用融合外参走闭环复验
             poses, consensus_audit = _multiscale_consensus_poses(
                 poses, caps, sides, previews, params, progress, cancelled, pool, initial_clouds, corner_lambda
             )

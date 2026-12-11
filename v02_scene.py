@@ -231,8 +231,16 @@ class SceneReport:
             changes[side] = [delta.tolist(), angle]
         return changes
 
+    def _resolve_bag_path(self, name):
+        """解析摆位原始 bag 路径：优先报告父目录，若报告位于评估子目录则向上查找一级。"""
+        for base in (self.path.parent, self.path.parent.parent):
+            candidate = base / name
+            if candidate.is_dir():
+                return candidate
+        return self.path.parent / name
+
     def evaluate_external(self, source, progress=None, cancelled=None):
-        """Replay all six bags with a user-supplied YAML and persist its metrics."""
+        """使用用户指定的第三方外参 YAML 重放六包并持久化评价指标。"""
         from v02_batch import SLOTS
 
         source = Path(source).expanduser().resolve()
@@ -262,8 +270,10 @@ class SceneReport:
         for slot in SLOTS:
             if cancelled():
                 raise InterruptedError('外部外参评价已取消')
+            if slot not in self.cases:
+                continue
             name, bounds, sides = self.cases[slot]
-            bag_path = self.path.parent / name
+            bag_path = self._resolve_bag_path(name)
             if not bag_path.is_dir():
                 raise FileNotFoundError(f'{slot} 原始包不存在：{bag_path}')
             progress(f'{slot} · 外部外参评价')
@@ -318,7 +328,7 @@ class SceneReport:
     def load(self, slot, source, cancelled):
         name, bounds, sides = self.cases[slot]
         folder = self.path/'clouds_3d'/slot
-        bag_path = self.path.parent/name
+        bag_path = self._resolve_bag_path(name)
         standard = source in ('initial', 'joint')
         stored_stage = source if standard else None
         if standard:

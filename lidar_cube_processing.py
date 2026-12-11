@@ -5,7 +5,6 @@
 """
 from dataclasses import dataclass, replace
 from itertools import combinations, permutations
-import os
 
 import numpy as np
 
@@ -43,16 +42,6 @@ def voxel_downsample(points, voxel_size):
     if len(points) == 0 or voxel_size <= 0:
         return points.copy()
     keys = np.floor(points / voxel_size).astype(np.int64)
-    if os.environ.get('V05_VOXEL_CENTROID', '0').strip().lower() in ('1', 'true', 'yes', 'on'):
-        _, first_idx, inv, counts = np.unique(
-            keys, axis=0, return_index=True, return_inverse=True, return_counts=True
-        )
-        n_vox = len(counts)
-        pts64 = points.astype(np.float64, copy=False)
-        centroids = np.empty((n_vox, 3), dtype=np.float64)
-        for col in range(3):
-            centroids[:, col] = np.bincount(inv, weights=pts64[:, col], minlength=n_vox) / counts
-        return centroids[np.argsort(first_idx)].astype(np.float32)
     _, indices = np.unique(keys, axis=0, return_index=True)
     return points[np.sort(indices)]
 
@@ -74,24 +63,10 @@ def radius_filter(points, radius=0.08, min_neighbors=3):
     return points[counts >= min_neighbors]
 
 
-_REF_VOXEL_SIZE = 0.02
-
-
-def effective_neighbor_radius(config=FilterConfig()):
-    """开启解耦开关时，以 0.02 m 为基准保持 r/v 恒定，使 1D 扫描线与 2D 平面的邻域点数门槛不随体素缩放漂移。"""
-    radius = float(config.neighbor_radius)
-    voxel = float(config.voxel_size)
-    if radius <= 0 or voxel <= 0:
-        return radius
-    if os.environ.get('V05_DECOUPLE_RADIUS_FILTER', '0').strip().lower() in ('1', 'true', 'yes', 'on'):
-        return radius * (voxel / _REF_VOXEL_SIZE)
-    return radius
-
-
 def filter_points(points, config=FilterConfig()):
     """执行体素降采样和邻域密度滤波，返回处理后的点云。"""
     sampled = voxel_downsample(points, config.voxel_size)
-    return radius_filter(sampled, effective_neighbor_radius(config), config.min_neighbors)
+    return radius_filter(sampled, config.neighbor_radius, config.min_neighbors)
 
 
 def fit_plane(points, distance_threshold=0.015):

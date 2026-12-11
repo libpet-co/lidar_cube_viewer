@@ -335,12 +335,13 @@ class Results(ttk.Frame):
         self.issues_button.configure(text=f'失败原因与建议（{count}）', state='normal' if count else 'disabled')
 
     def add_external_evaluation(self, label, rows, mount_changes):
-        self.current.set_external(label, rows, mount_changes)
+        # 始终作用于当前正在展示的运行结果页，避免切换历史运行后更新错位
+        self.displayed.set_external(label, rows, mount_changes)
         self.update_issues()
         self.refresh_view()
 
     def clear_external_evaluation(self):
-        self.current.clear_external()
+        self.displayed.clear_external()
         self.update_issues()
         self.refresh_view()
 

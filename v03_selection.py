@@ -96,6 +96,7 @@ def _front_key(req,fc,points):
 
 
 def _prepare_slot(slot, req, fc, progress, cancelled, reference=None, preloaded_clouds=None):
+    """单摆位点云累计、传感器本地系滤波与十种子提面；支持复用已累计点云（多尺度共识免重读 .db3）。"""
     checkpoint(cancelled)
     if preloaded_clouds is not None:
         clouds = preloaded_clouds
@@ -151,20 +152,6 @@ def vote(obs, seeds):
 
 
 def prepare(previews, params, progress, cancelled, *, extrinsics=None, pool=None, on_votes=None, front_references=None, face_first=False, replay_weights=None, preloaded_clouds=None):
-    if face_first and os.environ.get('V05_SELECTOR') == 'unified':
-        from v05_unified_selector import prepare_unified
-        return prepare_unified(
-            previews, params, progress, cancelled,
-            extrinsics=extrinsics, pool=pool,
-            front_references=front_references, replay_weights=replay_weights,
-        )
-    if face_first and os.environ.get('V05_SELECTOR') == 'ortho2d':
-        from v05_ortho2d_selector import prepare_ortho2d
-        return prepare_ortho2d(
-            previews, params, progress, cancelled,
-            extrinsics=extrinsics, pool=pool,
-            front_references=front_references, replay_weights=replay_weights,
-        )
     fc = proc.FilterConfig(voxel_size=params['analysis_voxel'], neighbor_radius=params['filter_radius'],
                            min_neighbors=params['filter_min_neighbors'])
     initial, filtered, pools = {}, {}, []

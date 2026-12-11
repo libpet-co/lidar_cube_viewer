@@ -311,10 +311,9 @@ def refine_grid_irls(raw_points, coarse_planes, rings=None, *, grid_step=.02,
 
 
 def extract_fine_face_points(raw_points, faces, fine_voxel=0.01, edge_margin=0.025):
-    """Build fine-resolution (fixed-voxel centroid) edge-stripped point sets per face.
+    """从原始 ROI 点云构建固定细体素质心（默认 1 cm）并剥离棱边（默认 2.5 cm）的逐面精修点云。
 
-    Decouples final ortho3 plane refinement from the user's coarse extraction
-    voxel/radius filter parameters.
+    用于将最终 ortho3 正交拟合与前端粗体素/半径滤波参数彻底解耦；若某面精细点数不足 10 则自动回退。
     """
     raw = np.asarray(raw_points, dtype=np.float32)
     faces = list(faces or [])
@@ -352,12 +351,10 @@ def extract_fine_face_points(raw_points, faces, fine_voxel=0.01, edge_margin=0.0
 
 
 def refine_ortho_trihedral(faces, weights=None, fit_points=None):
-    """Jointly refit 3 cube faces under a strict mutual orthogonality constraint.
+    """在严格两两正交约束下联合精修三面体法向与截距（ortho3）。
 
-    Finds an orthonormal triad R = [n0, n1, n2] (det=+1, sign-aligned to input
-    normals) minimizing the weighted sum of mean squared point-to-plane
-    distances across the 3 faces, then updates each face's normal and offset while
-    preserving its support points.
+    在 SO(3) 上优化正交基 R=[n0,n1,n2] 使三面点到平面均方残差之和最小，
+    支持传入与粗滤波解耦的精细点云 fit_points，同时保留原始 support points 兼容下游显示与指标。
     """
     from scipy.optimize import minimize
     from scipy.spatial.transform import Rotation

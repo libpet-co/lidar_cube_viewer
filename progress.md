@@ -1066,3 +1066,16 @@ RANSAC 和覆盖：
   - `0.0175/0.0525/5`：重复性 `5.75 cm / 1.93°`；
   - **`0.015/0.05/6`**：单批角点 `2.655 / 2.464 cm`，跨采集角点 **`2.89 cm`**（较 `/tf_static` `4.14 cm` 下降 `-30%`），重复性 **`4.07 cm / 1.35°`**（L `4.07/1.35°`、R `0.65/0.29°`、T `0.71/0.17°`），双向跨批 `2/2` 通过，评级升为 **放宽（达标）**。
 - **刷新后全 9 台车汇总**：本批通过 **`18/18`**、跨批通过 **`18/18`**、跨批重复性 **`9/9` 全达放宽档**（均值 **`2.57 cm / 0.91°`**），综合评级：理想 `3` 台 + 放宽 `3` 台（`6/9`）、角点覆盖不足 `2` 台（数值均达标）、超目标 `1` 台（`APS016a` 跨批角点仅超 `0.07 cm`）。已同步刷新 `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/V05_九台APS标定实测报告_20261210.html`（146.7 KB）。
+
+
+### 2026-12-11 14:12 第三方外参评价 Bug 修复、冗余代码清理与中文注释补充
+
+- **第三方外参评价修复（3 处实测 Bug）**：
+  1. `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v02_scene.py`：新增 `_resolve_bag_path()` 支持嵌套评估子目录（如 `v05_eval_*/FLRT_V05_result_report_*`）向上查找原始 bag，修复此前直接报错 `FileNotFoundError` 的问题，并在 `evaluate_external()` 增加缺失摆位保护；同步在 `test_external_evaluation.py` 补充回归单测；
+  2. `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v02_scene_panel.py`：修复 `receive_external_result()` 评价完成后，临时未评价条目（无 `cache_key`）仍残留在下拉框造成重复项的问题；
+  3. `/home/libpeet/calibration_ws/tools/lidar_cube_viewer_V05/v02_results.py`：修复 `add_external_evaluation()` / `clear_external_evaluation()` 写死更新 `self.current` 而非当前展示页 `self.displayed` 的问题（避免切换历史运行后外部评价错位）。
+- **冗余实验代码清理 & 中文注释补充**：
+  - 删除已证伪/已弃用的实验选择器文件 `v05_unified_selector.py` 与 `v05_ortho2d_selector.py`；
+  - 移除已证伪的实验开关分支：`lidar_cube_processing.py`（`V05_VOXEL_CENTROID`、`V05_DECOUPLE_RADIUS_FILTER`）、`v03_selection.py`（`unified`/`ortho2d`）、`v03_solver.py` 与 `v04_weights.py`（`V05_QUALITY_IRLS`）、`v04_face_selection.py`（`V05_LOCAL_MULTISCALE_RESCUE`、`V05_ORTHO3_WEIGHTED`）；
+  - 为核心模块（`v02_scene.py`、`v03_selection.py`、`v03_solver.py`、`v04_face_selection.py`、`v05_advanced_filter.py`）补充关键中文文档与注释。
+- **验证**：全库 `python3 -m py_compile *.py` 通过，`test_external_evaluation.py` + `test_v05_channel_bias.py` 共 `4/4` 单测全部通过。

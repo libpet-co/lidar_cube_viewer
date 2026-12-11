@@ -83,6 +83,17 @@ class ExternalEvaluationTests(unittest.TestCase):
             self.assertEqual(len(first['rows']), len(SLOTS))
             self.assertEqual(len(report.external_evaluations()), 1)
 
+    def test_nested_report_resolves_parent_bags(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            nested_report = root / 'eval_subdir' / 'FLRT_V05_result_report_test'
+            nested_report.mkdir(parents=True)
+            bag_dir = root / 'front_left_top_F'
+            bag_dir.mkdir()
+            report = v02_scene.SceneReport.__new__(v02_scene.SceneReport)
+            report.path = nested_report
+            self.assertEqual(report._resolve_bag_path('front_left_top_F'), bag_dir)
+
 
 if __name__ == '__main__':
     unittest.main()
