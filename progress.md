@@ -885,3 +885,13 @@ RANSAC 和覆盖：
 - **单元测试**：3 个测试全部通过；`python3 -m py_compile v02_scene.py v02_scene_panel.py v02_results.py v02_charts.py v02_ui.py test_external_evaluation.py` 通过；Tk 结果模型三来源手工冒烟通过。
 - **真实数据验证**：报告 `/home/libpeet/calibration_ws/data/aps012/FLRT_V05_result_report_20261207_102913_208724` 使用同内容联合 YAML 评价成功，输出 `/home/libpeet/calibration_ws/data/aps012/FLRT_V05_result_report_20261207_102913_208724/external_evaluations/20261210_172704_174344_ee678d39`；总角点 **`2.724484583670166 cm`**，法向差 **`4.054900920650274°`**，有效角点 **`12/12`**，与原联合复验记录一致。
 - **结论与待办**：核心代码、缓存报告、结果表和三组图表已经完成；待在目标桌面环境手工点击确认外部 YAML 下拉、评价、取消和报告重开流程。
+
+
+### 2026-12-11 09:37–09:42 `aps012` 与 `aps023` 滤波参数扫频实验（5 组对照，未改动代码默认参数）
+
+- **实验配置**：固定正式默认 `mod4 + ortho3`（无 QIRLS）+ 无损 2× 提速，仅调节 `analysis_voxel / filter_radius / filter_min_neighbors`，输出至 `/home/libpeet/calibration_ws/data/<dataset>/v05_eval_20261211_filter_tune/<cfg>/`，汇总 JSON：`filter_tune_012_023.json`。
+- **实测结果（黄金甜点 `v25_r7_k4`：`voxel=0.025, r=0.07, k=4` 完胜其余 4 组与默认 `v20_r6_k5`）**：
+  - **`APS023`**：默认 `MAX 6.90 cm / 1.67°` → **`v25_r7_k4`: `2.01 cm / 1.35°` ✅**（位置 `-71%` 直接达标：`L 1.71 cm/1.35°`、`R 2.01 cm/0.71°`、`T 0.47 cm/0.27°`；单批角点也同步降至 `2.14 / 1.29 cm`，双批 `acc=True`）；
+  - **`APS012`**：默认 `MAX 8.62 cm / 1.89°` → **`v25_r7_k4`: `4.81 cm / 1.19°`**（位置 `-44%`、`L 8.62→4.40 cm/1.00°` 腰斩且转角达标；单批角点同步降至 `1.18 / 1.60 cm`，双批 `acc=True`）；
+  - 更粗体素（`v30_r8_k4`、`v35_r10_k3`）均有改善但不如 `v25_r7_k4`；更细/强去噪（`v20_r5_k8` 均 `acc=False`、`v15_r5_k8` `aps012` 退化至 `11.73 cm`）证实锯齿机不宜细体素强砍。
+- **结论与待办**：`voxel=0.025, r=0.07, k=4` 恰好将 `1.5–2.5 cm` 残余锯齿分层在体素内均值融合而不糊棱边，单批与跨批双双大幅改善；待确认是否在全 9 台车（18 组）上验证其全局收益。
