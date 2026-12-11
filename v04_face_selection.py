@@ -416,22 +416,19 @@ def _rescue_sensor_multiscale(side, cloud_raw, pts, items, ids, axes, sides, fc,
     if not needs_rescue or axes is None:
         return items, pts, ids, None
 
-    # Only +-0.005 m neighbors (drop 0.030 m to avoid edge smearing and save runtime).
-    alt_configs = [
-        proc.FilterConfig(
-            voxel_size=round(fc.voxel_size + 0.005, 4),
-            neighbor_radius=round(fc.neighbor_radius + 0.01, 4),
-            min_neighbors=max(3, int(fc.min_neighbors) - 1),
-        ),
-    ]
-    if fc.voxel_size >= 0.020:
-        alt_configs.append(
-            proc.FilterConfig(
-                voxel_size=round(max(0.012, fc.voxel_size - 0.005), 4),
-                neighbor_radius=round(max(0.04, fc.neighbor_radius - 0.01), 4),
-                min_neighbors=int(fc.min_neighbors) + 1,
-            )
-        )
+    # 6 constant-fill-ratio neighborhood candidates spanning [v-0.005, v+0.010] in 2.5 mm steps.
+    base_v = float(fc.voxel_size)
+    base_r = float(fc.neighbor_radius)
+    base_k = max(2, int(fc.min_neighbors))
+    fill0 = base_k / (np.pi * (base_r / max(base_v, 1e-4)) ** 2) if base_r > 0 else 0.1768
+    alt_configs = []
+    for dv, dk in ((+0.0025, 0), (+0.005, -1), (+0.0075, -1), (+0.010, -1), (-0.0025, 0), (-0.005, +1)):
+        v_alt = round(base_v + dv, 4)
+        if v_alt < 0.012 or v_alt > 0.035:
+            continue
+        k_alt = max(3, base_k + dk)
+        r_alt = round(float(v_alt * np.sqrt(k_alt / (np.pi * max(fill0, 1e-4)))), 4)
+        alt_configs.append(proc.FilterConfig(voxel_size=v_alt, neighbor_radius=r_alt, min_neighbors=k_alt))
 
     other_normals = {}
     for axis in range(3):
