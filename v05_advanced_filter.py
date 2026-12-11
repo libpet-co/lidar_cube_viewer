@@ -310,7 +310,48 @@ def refine_grid_irls(raw_points, coarse_planes, rings=None, *, grid_step=.02,
     return refined, audit
 
 
-def refine_ortho_trihedral(faces, weights=None):
+def extract_fine_face_points(raw_points, faces, fine_voxel=0.01, edge_margin=0.025):
+    """Build fine-resolution (fixed-voxel centroid) edge-stripped point sets per face.
+
+    Decouples final ortho3 plane refinement from the user's coarse extraction
+    voxel/radius filter parameters.
+    """
+    raw = np.asarray(raw_points, dtype=np.float32)
+    faces = list(faces or [])
+    if len(raw) == 0 or not faces:
+        return [np.asarray(f.points, dtype=np.float64) for f in faces]
+
+    keys = np.floor(raw / float(fine_voxel)).astype(np.int64)
+    _, inv, counts = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+    n_vox = len(counts)
+    raw64 = raw.astype(np.float64, copy=False)
+    fine = np.empty((n_vox, 3), dtype=np.float64)
+    for col in range(3):
+        fine[:, col] = np.bincount(inv, weights=raw64[:, col], minlength=n_vox) / counts
+
+    dists = np.column_stack([
+        np.abs(fine @ np.asarray(f.normal, dtype=np.float64) + float(f.offset))
+        for f in faces
+    ])
+    nearest = np.argmin(dists, axis=1)
+    if len(faces) >= 2:
+        part = np.partition(dists, 1, axis=1)
+        second_dist = part[:, 1]
+    else:
+        second_dist = np.full(len(fine), np.inf, dtype=np.float64)
+
+    out = []
+    for k, f in enumerate(faces):
+        limit = float(f.distance_threshold or 0.02)
+        mask = (nearest == k) & (dists[:, k] <= limit) & (second_dist >= float(edge_margin))
+        pts = fine[mask]
+        if len(pts) < 10:
+            pts = np.asarray(f.points, dtype=np.float64)
+        out.append(pts)
+    return out
+
+
+def refine_ortho_trihedral(faces, weights=None, fit_points=None):
     """Jointly refit 3 cube faces under a strict mutual orthogonality constraint.
 
     Finds an orthonormal triad R = [n0, n1, n2] (det=+1, sign-aligned to input
@@ -324,7 +365,12 @@ def refine_ortho_trihedral(faces, weights=None):
     faces = list(faces or [])
     if len(faces) != 3:
         return faces, []
-    pts_list = [np.asarray(f.points, dtype=np.float64) for f in faces]
+    support_list = [np.asarray(f.points, dtype=np.float64) for f in faces]
+    pts_list = (
+        [np.asarray(p, dtype=np.float64) for p in fit_points]
+        if fit_points is not None and len(fit_points) == 3
+        else support_list
+    )
     if any(p.ndim != 2 or p.shape[1] != 3 or len(p) < 6 for p in pts_list):
         return faces, []
 
@@ -370,7 +416,7 @@ def refine_ortho_trihedral(faces, weights=None):
         if float(nk @ n_orig[k]) < 0:
             nk = -nk
         offset = -float(nk @ means[k])
-        residuals = np.abs(pts_list[k] @ nk + offset)
+        residuals = np.abs(support_list[k] @ nk + offset)
         limit = float(face.distance_threshold or .02)
         fitted = replace(
             face,
@@ -382,10 +428,11 @@ def refine_ortho_trihedral(faces, weights=None):
         )
         refined.append(fitted)
         audit.append(dict(
-            method='ortho3',
+            method='ortho3_fine' if fit_points is not None else 'ortho3',
             status='refined',
             plane_index=k + 1,
             weight=round(float(w[k]), 3),
+            fit_points=int(len(pts_list[k])),
             tilt_deg=round(float(np.degrees(np.arccos(np.clip(abs(nk @ n_orig[k]), -1.0, 1.0)))), 3),
             rms_m=float(np.sqrt(np.mean(residuals ** 2))),
         ))

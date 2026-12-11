@@ -411,7 +411,7 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
                 faces, refinement = refine_grid_irls(raw, faces, rings)
                 planes[s] = faces
             elif len(faces) == 3 and fit_mode == 'ortho3':
-                from v05_advanced_filter import refine_ortho_trihedral
+                from v05_advanced_filter import extract_fine_face_points, refine_ortho_trihedral
                 from v03_planes import support_width
                 saved_pre = [items[k][1].get('pre_ortho_right_angle_deviation_deg') for k in ids]
                 if extrinsics is not None and s == 'front' and any(x is not None for x in saved_pre):
@@ -435,7 +435,14 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
                         cov = float(support_width(face.points, face.normal))
                         w_cov = float(np.clip(cov / 0.16, 0.3, 1.0))
                         ortho_weights.append(float(np.clip(w_u * w_rms * w_cov, 0.1, 1.0)))
-                faces, refinement = refine_ortho_trihedral(faces, weights=ortho_weights)
+                fit_pts = None
+                if os.environ.get('V05_ORTHO3_FINE_CLOUD', '0').strip().lower() in ('1', 'true', 'yes', 'on'):
+                    fine_vox = float(os.environ.get('V05_ORTHO3_FINE_VOXEL', '0.01'))
+                    edge_margin = float(os.environ.get('V05_ORTHO3_EDGE_MARGIN', '0.025'))
+                    fit_pts = extract_fine_face_points(
+                        cloud.clouds[s], faces, fine_voxel=fine_vox, edge_margin=edge_margin
+                    )
+                faces, refinement = refine_ortho_trihedral(faces, weights=ortho_weights, fit_points=fit_pts)
                 planes[s] = faces
                 for k, face in zip(ids, faces):
                     vote = dict(items[k][1], pre_ortho_right_angle_deviation_deg=float(pre_ortho_dev))
