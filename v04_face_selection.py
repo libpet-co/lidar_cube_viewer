@@ -302,7 +302,7 @@ def confirm_geometry(items):
     exclude(items,keep,'单面组合未通过夹角或靶面范围检查')
 
 
-def resolve(points, groups, preferred, seed_targets, voxel, fixed, cancelled):
+def resolve(points, groups, preferred, seed_targets, voxel, fixed, cancelled, rescue_cfg=None):
     if fixed is None:
         axes,center = axis_reference(points,groups,preferred,voxel)
     else:
@@ -330,11 +330,24 @@ def resolve(points, groups, preferred, seed_targets, voxel, fixed, cancelled):
                        for i,j in combinations(g,2))
         keep = compatible_subset(valid,consistent,lambda g:sum(items[i][1]['votes'] for i in g))
         exclude(items,keep,'跨雷达面方向不一致')
-    return axes,center,by_side
+    updated_pts = {}
+    if rescue_cfg is not None and fixed is None:
+        raw_clouds, fc, min_raw_ratio = rescue_cfg
+        for side in list(by_side):
+            pts = points[side]
+            items = by_side[side]
+            ids, _ = _sensor_quality_gate(raw_clouds[side], pts, items, min_raw_ratio)
+            new_items, new_pts, _, rescued_fc = _rescue_sensor_multiscale(
+                side, raw_clouds[side], pts, items, ids, axes, by_side, fc, min_raw_ratio, cancelled
+            )
+            if rescued_fc is not None:
+                by_side[side] = new_items
+                updated_pts[side] = new_pts
+    return axes,center,by_side,updated_pts
 
 
-def worker(*args):
-    return resolve(*args,legacy._worker_stop.is_set)
+def worker(points, groups, preferred, seed_targets, voxel, fixed, rescue_cfg=None):
+    return resolve(points, groups, preferred, seed_targets, voxel, fixed, legacy._worker_stop.is_set, rescue_cfg)
 
 
 def front_target(planes):
@@ -380,25 +393,34 @@ def _triad_pre_ortho_deg(faces):
     )
 
 
+def _seed_jitter(items, ids):
+    max_off = max((float(items[k][1].get('seed_offset_std_mm') or 0.0) for k in ids), default=0.0)
+    max_ang = max((float(items[k][1].get('seed_normal_std_deg') or 0.0) for k in ids), default=0.0)
+    return max_off, max_ang
+
+
 def _rescue_sensor_multiscale(side, cloud_raw, pts, items, ids, axes, sides, fc, min_raw_ratio, cancelled):
-    """Scheme A: local multi-scale rescue for incomplete (<3 faces) or marginal sensors."""
+    """Scheme A v2: parallel local multi-scale rescue with strict in-loop admission gates."""
     faces = [items[k][0] for k in ids]
     orig_n = len(ids)
     orig_min_votes = min((items[k][1]['votes'] for k in ids), default=0)
     orig_pre = _triad_pre_ortho_deg(faces)
-    needs_rescue = (orig_n < 3) or (orig_min_votes <= 6) or (orig_pre > 6.0)
+    orig_max_off, orig_max_ang = _seed_jitter(items, ids)
+    needs_rescue = (
+        (orig_n < 3)
+        or (orig_min_votes <= 6)
+        or (orig_pre > 6.0)
+        or (orig_max_off > 4.0)
+        or (orig_max_ang > 1.0)
+    )
     if not needs_rescue or axes is None:
         return items, pts, ids, None
 
+    # Only +-0.005 m neighbors (drop 0.030 m to avoid edge smearing and save runtime).
     alt_configs = [
         proc.FilterConfig(
             voxel_size=round(fc.voxel_size + 0.005, 4),
             neighbor_radius=round(fc.neighbor_radius + 0.01, 4),
-            min_neighbors=max(3, int(fc.min_neighbors) - 1),
-        ),
-        proc.FilterConfig(
-            voxel_size=round(fc.voxel_size + 0.010, 4),
-            neighbor_radius=round(fc.neighbor_radius + 0.02, 4),
             min_neighbors=max(3, int(fc.min_neighbors) - 1),
         ),
     ]
@@ -443,17 +465,28 @@ def _rescue_sensor_multiscale(side, cloud_raw, pts, items, ids, axes, sides, fc,
             continue
         alt_min_votes = min(alt_items[k][1]['votes'] for k in alt_ids)
         alt_pre = _triad_pre_ortho_deg(alt_faces)
+        alt_max_off, _ = _seed_jitter(alt_items, alt_ids)
+
+        # Enforce hard quality gates DURING candidate admission: reject weak/skewed candidates immediately.
+        if alt_min_votes < 7:
+            continue
+        if alt_n == 3 and alt_pre > 6.0:
+            continue
+
         improved = False
         if alt_n > orig_n:
             improved = True
         elif alt_n == 3 and orig_n == 3:
-            if (alt_min_votes >= orig_min_votes + 2 and alt_pre <= orig_pre + 0.5) or (
-                alt_pre <= orig_pre - 1.5 and alt_min_votes >= orig_min_votes
+            jitter_better = (alt_max_off <= orig_max_off * 0.70) and ((orig_max_off - alt_max_off) >= 1.5)
+            votes_better = alt_min_votes >= orig_min_votes + 2
+            ortho_better = alt_pre <= orig_pre - 1.5
+            if (alt_min_votes >= orig_min_votes) and (alt_pre <= orig_pre + 0.5) and (
+                jitter_better or votes_better or ortho_better
             ):
                 improved = True
         if not improved:
             continue
-        rank = (alt_n, -round(alt_pre, 2), alt_min_votes)
+        rank = (alt_n, -round(alt_max_off, 2), -round(alt_pre, 2), alt_min_votes)
         if best_rank is None or rank > best_rank:
             best_rank = rank
             best = (alt_items, alt_pts, alt_ids, alt_fc)
@@ -464,11 +497,17 @@ def _rescue_sensor_multiscale(side, cloud_raw, pts, items, ids, axes, sides, fc,
 
 
 def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,references,extrinsics,log,progress,cancelled,pool):
+    min_raw_ratio = float(os.environ.get('V05_MIN_RAW_INLIER_RATIO', '0.08'))
+    local_rescue = (
+        extrinsics is None
+        and os.environ.get('V05_LOCAL_MULTISCALE_RESCUE', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+    )
     args = []
     futures = []
     for i,v in enumerate(previews):
+        rcfg = (initial[v.slot].clouds, fc, min_raw_ratio) if local_rescue else None
         args.append((filtered[v.slot],pools[i],preferred[i] if preferred else {},seed_targets[v.slot],fc.voxel_size,
-                     references[v.slot] if extrinsics is not None else None))
+                     references[v.slot] if extrinsics is not None else None, rcfg))
         if pool is not None:
             futures.append(pool.submit(worker,*args[-1]))
     log['proposal_votes'] = log['votes']
@@ -477,24 +516,14 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
     for i,v in enumerate(previews):
         legacy.checkpoint(cancelled)
         progress(v.slot+' · 逐面计票、几何确认')
-        axes,center,sides = futures[i].result() if futures else resolve(*args[i],cancelled)
+        axes,center,sides,updated_pts = futures[i].result() if futures else resolve(*args[i][:-1],cancelled,args[i][-1])
+        for s, new_pts in updated_pts.items():
+            filtered[v.slot][s] = new_pts
         cloud = initial[v.slot]
         planes,stats = {},{}
-        min_raw_ratio = float(os.environ.get('V05_MIN_RAW_INLIER_RATIO', '0.08'))
-        local_rescue = (
-            extrinsics is None
-            and os.environ.get('V05_LOCAL_MULTISCALE_RESCUE', '0').strip().lower() in ('1', 'true', 'yes', 'on')
-        )
         for s,items in sides.items():
             pts = filtered[v.slot][s]
             ids, faces = _sensor_quality_gate(cloud.clouds[s], pts, items, min_raw_ratio)
-            if local_rescue:
-                items, pts, ids, rescued_fc = _rescue_sensor_multiscale(
-                    s, cloud.clouds[s], pts, items, ids, axes, sides, fc, min_raw_ratio, cancelled
-                )
-                if rescued_fc is not None:
-                    sides[s] = items
-                    filtered[v.slot][s] = pts
             faces = planes[s] = [items[k][0] for k in ids]
             refinement = []
             pre_ortho_dev = None
