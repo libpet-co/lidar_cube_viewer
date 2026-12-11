@@ -5,6 +5,7 @@
 """
 from dataclasses import dataclass, replace
 from itertools import combinations, permutations
+import os
 
 import numpy as np
 
@@ -42,6 +43,16 @@ def voxel_downsample(points, voxel_size):
     if len(points) == 0 or voxel_size <= 0:
         return points.copy()
     keys = np.floor(points / voxel_size).astype(np.int64)
+    if os.environ.get('V05_VOXEL_CENTROID', '0').strip().lower() in ('1', 'true', 'yes', 'on'):
+        _, first_idx, inv, counts = np.unique(
+            keys, axis=0, return_index=True, return_inverse=True, return_counts=True
+        )
+        n_vox = len(counts)
+        pts64 = points.astype(np.float64, copy=False)
+        centroids = np.empty((n_vox, 3), dtype=np.float64)
+        for col in range(3):
+            centroids[:, col] = np.bincount(inv, weights=pts64[:, col], minlength=n_vox) / counts
+        return centroids[np.argsort(first_idx)].astype(np.float32)
     _, indices = np.unique(keys, axis=0, return_index=True)
     return points[np.sort(indices)]
 
