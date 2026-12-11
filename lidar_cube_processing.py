@@ -74,10 +74,24 @@ def radius_filter(points, radius=0.08, min_neighbors=3):
     return points[counts >= min_neighbors]
 
 
+_REF_VOXEL_SIZE = 0.02
+
+
+def effective_neighbor_radius(config=FilterConfig()):
+    """开启解耦开关时，以 0.02 m 为基准保持 r/v 恒定，使 1D 扫描线与 2D 平面的邻域点数门槛不随体素缩放漂移。"""
+    radius = float(config.neighbor_radius)
+    voxel = float(config.voxel_size)
+    if radius <= 0 or voxel <= 0:
+        return radius
+    if os.environ.get('V05_DECOUPLE_RADIUS_FILTER', '0').strip().lower() in ('1', 'true', 'yes', 'on'):
+        return radius * (voxel / _REF_VOXEL_SIZE)
+    return radius
+
+
 def filter_points(points, config=FilterConfig()):
     """执行体素降采样和邻域密度滤波，返回处理后的点云。"""
     sampled = voxel_downsample(points, config.voxel_size)
-    return radius_filter(sampled, config.neighbor_radius, config.min_neighbors)
+    return radius_filter(sampled, effective_neighbor_radius(config), config.min_neighbors)
 
 
 def fit_plane(points, distance_threshold=0.015):
