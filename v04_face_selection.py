@@ -375,9 +375,18 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
             pts = filtered[v.slot][s]
             entries = proc.compute_plane_metrics(pts,faces)
             # Preserve the existing per-face quality gate before admitting constraints.
+            min_raw_ratio = float(os.environ.get('V05_MIN_RAW_INLIER_RATIO', '0.08'))
+            max_raw = max((int(e.get('raw_inlier_count') or 0) for e in entries), default=0)
             for k,entry in zip(ids,entries):
                 if entry['quality']=='FAIL':
                     items[k][1].update(confirmed=False,reasons=['单面质量 FAIL'])
+                elif max_raw > 0 and min_raw_ratio > 0:
+                    rc = int(entry.get('raw_inlier_count') or 0)
+                    if rc / max_raw < min_raw_ratio:
+                        items[k][1].update(
+                            confirmed=False,
+                            reasons=[f'原始回波占比不足（{rc}/{max_raw}={rc*100.0/max_raw:.1f}% < {min_raw_ratio*100:.0f}%）'],
+                        )
             ids = [k for k in ids if items[k][1]['confirmed']]
             faces = planes[s] = [items[k][0] for k in ids]
             refinement = []
