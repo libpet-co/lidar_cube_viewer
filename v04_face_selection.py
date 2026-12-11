@@ -351,6 +351,118 @@ def front_target(planes):
     return Target(planes,corner,1.,80,np.array([f.normal for f in planes]),np.array(signs),True)
 
 
+def _sensor_quality_gate(cloud_raw, pts, items, min_raw_ratio):
+    ids = [k for k, (_, vote) in enumerate(items) if vote['confirmed']]
+    faces = [items[k][0] for k in ids]
+    proc.count_raw_inliers(cloud_raw, faces, nearest=True)
+    entries = proc.compute_plane_metrics(pts, faces)
+    max_raw = max((int(e.get('raw_inlier_count') or 0) for e in entries), default=0)
+    for k, entry in zip(ids, entries):
+        if entry['quality'] == 'FAIL':
+            items[k][1].update(confirmed=False, reasons=['单面质量 FAIL'])
+        elif max_raw > 0 and min_raw_ratio > 0:
+            rc = int(entry.get('raw_inlier_count') or 0)
+            if rc / max_raw < min_raw_ratio:
+                items[k][1].update(
+                    confirmed=False,
+                    reasons=[f'原始回波占比不足（{rc}/{max_raw}={rc*100.0/max_raw:.1f}% < {min_raw_ratio*100:.0f}%）'],
+                )
+    ids = [k for k in ids if items[k][1]['confirmed']]
+    return ids, [items[k][0] for k in ids]
+
+
+def _triad_pre_ortho_deg(faces):
+    if len(faces) != 3:
+        return 90.0
+    return max(
+        abs(90.0 - float(np.degrees(np.arccos(np.clip(abs(float(a.normal @ b.normal)), 0.0, 1.0)))))
+        for a, b in combinations(faces, 2)
+    )
+
+
+def _rescue_sensor_multiscale(side, cloud_raw, pts, items, ids, axes, sides, fc, min_raw_ratio, cancelled):
+    """Scheme A: local multi-scale rescue for incomplete (<3 faces) or marginal sensors."""
+    faces = [items[k][0] for k in ids]
+    orig_n = len(ids)
+    orig_min_votes = min((items[k][1]['votes'] for k in ids), default=0)
+    orig_pre = _triad_pre_ortho_deg(faces)
+    needs_rescue = (orig_n < 3) or (orig_min_votes <= 6) or (orig_pre > 6.0)
+    if not needs_rescue or axes is None:
+        return items, pts, ids, None
+
+    alt_configs = [
+        proc.FilterConfig(
+            voxel_size=round(fc.voxel_size + 0.005, 4),
+            neighbor_radius=round(fc.neighbor_radius + 0.01, 4),
+            min_neighbors=max(3, int(fc.min_neighbors) - 1),
+        ),
+        proc.FilterConfig(
+            voxel_size=round(fc.voxel_size + 0.010, 4),
+            neighbor_radius=round(fc.neighbor_radius + 0.02, 4),
+            min_neighbors=max(3, int(fc.min_neighbors) - 1),
+        ),
+    ]
+    if fc.voxel_size >= 0.020:
+        alt_configs.append(
+            proc.FilterConfig(
+                voxel_size=round(max(0.012, fc.voxel_size - 0.005), 4),
+                neighbor_radius=round(max(0.04, fc.neighbor_radius - 0.01), 4),
+                min_neighbors=int(fc.min_neighbors) + 1,
+            )
+        )
+
+    other_normals = {}
+    for axis in range(3):
+        normals = []
+        for os_name, o_items in sides.items():
+            if os_name == side:
+                continue
+            p, v = o_items[axis]
+            if v['confirmed'] and p is not None:
+                normals.append(p.normal)
+        other_normals[axis] = normals
+
+    best = None
+    best_rank = None
+    cos25 = float(np.cos(np.deg2rad(25.0)))
+    for alt_fc in alt_configs:
+        alt_pts = proc.filter_points(cloud_raw, alt_fc)
+        if len(alt_pts) < 20:
+            continue
+        alt_items = sensor_vote(alt_pts, axes, alt_fc.voxel_size, cancelled, None, {}, (0, 1, 2))
+        confirm_geometry(alt_items)
+        for axis in range(3):
+            p, v = alt_items[axis]
+            if v['confirmed'] and p is not None and other_normals[axis]:
+                if any(abs(float(p.normal @ on)) < cos25 for on in other_normals[axis]):
+                    v['confirmed'] = False
+                    v['reasons'].append('跨雷达面方向不一致')
+        alt_ids, alt_faces = _sensor_quality_gate(cloud_raw, alt_pts, alt_items, min_raw_ratio)
+        alt_n = len(alt_ids)
+        if alt_n < orig_n or alt_n == 0:
+            continue
+        alt_min_votes = min(alt_items[k][1]['votes'] for k in alt_ids)
+        alt_pre = _triad_pre_ortho_deg(alt_faces)
+        improved = False
+        if alt_n > orig_n:
+            improved = True
+        elif alt_n == 3 and orig_n == 3:
+            if (alt_min_votes >= orig_min_votes + 2 and alt_pre <= orig_pre + 0.5) or (
+                alt_pre <= orig_pre - 1.5 and alt_min_votes >= orig_min_votes
+            ):
+                improved = True
+        if not improved:
+            continue
+        rank = (alt_n, -round(alt_pre, 2), alt_min_votes)
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            best = (alt_items, alt_pts, alt_ids, alt_fc)
+
+    if best is None:
+        return items, pts, ids, None
+    return best
+
+
 def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,references,extrinsics,log,progress,cancelled,pool):
     args = []
     futures = []
@@ -368,26 +480,21 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
         axes,center,sides = futures[i].result() if futures else resolve(*args[i],cancelled)
         cloud = initial[v.slot]
         planes,stats = {},{}
+        min_raw_ratio = float(os.environ.get('V05_MIN_RAW_INLIER_RATIO', '0.08'))
+        local_rescue = (
+            extrinsics is None
+            and os.environ.get('V05_LOCAL_MULTISCALE_RESCUE', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+        )
         for s,items in sides.items():
-            ids = [k for k,(_,vote) in enumerate(items) if vote['confirmed']]
-            faces = [items[k][0] for k in ids]
-            proc.count_raw_inliers(cloud.clouds[s],faces,nearest=True)
             pts = filtered[v.slot][s]
-            entries = proc.compute_plane_metrics(pts,faces)
-            # Preserve the existing per-face quality gate before admitting constraints.
-            min_raw_ratio = float(os.environ.get('V05_MIN_RAW_INLIER_RATIO', '0.08'))
-            max_raw = max((int(e.get('raw_inlier_count') or 0) for e in entries), default=0)
-            for k,entry in zip(ids,entries):
-                if entry['quality']=='FAIL':
-                    items[k][1].update(confirmed=False,reasons=['单面质量 FAIL'])
-                elif max_raw > 0 and min_raw_ratio > 0:
-                    rc = int(entry.get('raw_inlier_count') or 0)
-                    if rc / max_raw < min_raw_ratio:
-                        items[k][1].update(
-                            confirmed=False,
-                            reasons=[f'原始回波占比不足（{rc}/{max_raw}={rc*100.0/max_raw:.1f}% < {min_raw_ratio*100:.0f}%）'],
-                        )
-            ids = [k for k in ids if items[k][1]['confirmed']]
+            ids, faces = _sensor_quality_gate(cloud.clouds[s], pts, items, min_raw_ratio)
+            if local_rescue:
+                items, pts, ids, rescued_fc = _rescue_sensor_multiscale(
+                    s, cloud.clouds[s], pts, items, ids, axes, sides, fc, min_raw_ratio, cancelled
+                )
+                if rescued_fc is not None:
+                    sides[s] = items
+                    filtered[v.slot][s] = pts
             faces = planes[s] = [items[k][0] for k in ids]
             refinement = []
             pre_ortho_dev = None
@@ -436,7 +543,7 @@ def finish(previews,requests,fc,initial,filtered,pools,preferred,seed_targets,re
                         w_cov = float(np.clip(cov / 0.16, 0.3, 1.0))
                         ortho_weights.append(float(np.clip(w_u * w_rms * w_cov, 0.1, 1.0)))
                 fit_pts = None
-                if os.environ.get('V05_ORTHO3_FINE_CLOUD', '0').strip().lower() in ('1', 'true', 'yes', 'on'):
+                if os.environ.get('V05_ORTHO3_FINE_CLOUD', '1').strip().lower() in ('1', 'true', 'yes', 'on'):
                     fine_vox = float(os.environ.get('V05_ORTHO3_FINE_VOXEL', '0.01'))
                     edge_margin = float(os.environ.get('V05_ORTHO3_EDGE_MARGIN', '0.025'))
                     fit_pts = extract_fine_face_points(
