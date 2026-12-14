@@ -1099,7 +1099,7 @@ RANSAC 和覆盖：
 
 ### 2026-12-14 [codex] bag TF 链检查
 
-- 检查  下 108 个标定 bag，全部包含 。
-- 108/108 个 bag 均存在完整静态链：、 和 。
-- 所有检查到的  平移均为 。典型 APS017 bag 中 RPY 为 。
--  在这些静态标定 bag 中没有消息，坐标链由  提供。
+- 检查 `/home/libpeet/calibration_ws/data` 下 108 个标定 bag，全部包含 `/tf_static`。
+- 108/108 个 bag 均存在完整静态链：`base_link -> sensor_kit_base_link`、`sensor_kit_base_link -> rslidar_airy_front/left/right` 和 `sensor_kit_base_link -> rslidar`。
+- 所有检查到的 `base_link -> sensor_kit_base_link` 平移均为 `(-0.204970, -0.019314, 1.741861) m`。典型 APS017 bag 中 RPY 为 `(0.358442, 0.706629, 0.012662) deg`。
+- `/tf` 在这些静态标定 bag 中没有消息，坐标链由 `/tf_static` 提供。
