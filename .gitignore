@@ -3,3 +3,6 @@
 *.npz
 __pycache__/
 *.pyc
+*.md
+*.MD
+!/README.md
